@@ -85,7 +85,7 @@ data: []
 # C functions in runtime/ that are called before the instruction at bank:addr,
 # in the recompiled code and in the interpreter.
 hooks:
-  "5:905A": hook_start_stage           # --room: a stage begins
+  "5:906A": hook_start_stage           # --room: a stage begins
   "5:908B": hook_start_screen          # ...A = its first screen
   "5:90AD": hook_start_entry           # ...the last entry of the list of enemies before that
   "5:90B7": hook_start_room            # ...its first room
