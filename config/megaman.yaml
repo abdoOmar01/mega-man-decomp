@@ -81,3 +81,22 @@ ram_names:
 
 # Byte ranges forced to data in the listing: "bank:start-end" (inclusive).
 data: []
+
+# C functions in runtime/ that are called before the instruction at bank:addr,
+# in the recompiled code and in the interpreter.
+hooks:
+  "5:905A": hook_start_stage           # --room: a stage begins
+  "5:908B": hook_start_screen          # ...A = its first screen
+  "5:90AD": hook_start_entry           # ...the last entry of the list of enemies before that
+  "5:90B7": hook_start_room            # ...its first room
+  "5:9157": hook_start_enemies         # ...where new enemies come from
+  "7:D131": hook_sprites_begin         # the list of sprites is made anew
+  "7:D233": hook_object_drawn          # ...one object
+  "7:D41A": hook_gauge                 # ...score and energy bars
+  "7:D159": hook_sprites_end
+  "7:D16B": hook_sprites_end
+  "7:D4D5": hook_frame                 # interrupt for which the game was ready
+  "5:A072": hook_up_down               # the picture moves to the room above or below
+  "5:A0CB": hook_up_down_done
+  "5:913B": hook_ready                 # READY is shown
+  "5:9146": hook_go

@@ -31,6 +31,7 @@ static FILE *pace_log;                  /* --pace-log: frame, time shown in ms, 
 static int opt_smooth = -1;             /* -1: as in megaman.ini; off when headless */
 static const char *opt_shot_dir;
 static int opt_log_shown;
+static int opt_stage = -1, opt_room;     /* --room */
 static FILE *ramdump_f;
 static FILE *wav_f;
 static uint32_t wav_samples;
@@ -478,6 +479,22 @@ void show_fatal(const char *fmt, va_list ap) {
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Mega Man", text, NULL);
 }
 
+/* ---- --room: every start of a stage leads to the beginning of this room ---- */
+#define STAGE 0x31
+static int room_screen, room_entry;
+
+static void choose_room(void) {
+    const uint8_t *bank = prg_rom + opt_stage % 6 * 0x4000, *list = prg_rom + 6 * 0x4000;
+    for (int i = 0; i < opt_room; i++) room_screen += (bank[0xC71 + i] & 31) + 1;
+    list += (list[0x2452 + opt_stage * 2] | list[0x2453 + opt_stage * 2] << 8) - 0x8000;
+    while (list[room_entry * 4] < room_screen) room_entry++;
+}
+void hook_start_stage(void) { if (opt_stage >= 0) ram[STAGE] = opt_stage; }
+void hook_start_screen(void) { if (opt_stage >= 0) rA = room_screen; }
+void hook_start_entry(void) { if (opt_stage >= 0) rA = room_entry - 1; }
+void hook_start_room(void) { if (opt_stage >= 0) rA = opt_room; }
+void hook_start_enemies(void) { if (opt_stage >= 0) rA = 0x41; }     /* as if it was entered from the left */
+
 static void apply_pokes(long now) {
     for (int i = 0; i < npokes; i++)
         if (now >= pokes[i].from && now <= pokes[i].to) ram[pokes[i].addr & 0x7FF] = pokes[i].val;
@@ -605,6 +622,7 @@ static void usage(void) {
             "  --load FILE         start from a save state\n"
             "  --width N           headless picture width in pixels, 256 (original) to 640\n"
             "  --sprite-log FILE   list the characters shown in each frame (tools/flash.py)\n"
+            "  --room STAGE:ROOM   begin each stage there: 0-9 and a number of tools/rooms.py\n"
             "  --pace-log FILE     when each frame was shown\n"
             "  --wide-check        compare the widescreen map renderer with the real picture\n"
             "  -v                  verbose\n"
@@ -656,6 +674,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--width")) { NEED(1); int w = atoi(argv[++i]); wide_width = SDL_clamp(w, NES_W, WIDE_MAX) & ~1; }
         else if (!strcmp(a, "--sprite-log")) { NEED(1); if (!(wide_sprite_log = fopen(argv[++i], "w"))) usage(); }
         else if (!strcmp(a, "--pace-log")) { NEED(1); if (!(pace_log = fopen(argv[++i], "w"))) usage(); }
+        else if (!strcmp(a, "--room")) {
+            NEED(1);
+            if (sscanf(argv[++i], "%d:%d", &opt_stage, &opt_room) != 2 || opt_stage < 0 || opt_stage > 9) usage();
+            choose_room();
+        }
         else if (!strcmp(a, "--wide-check")) opt_wide_check++;        /* twice: report every frame */
         else if (!strcmp(a, "--shot")) { NEED(2); opt_shot_frame = atol(argv[++i]); opt_shot_file = argv[++i]; }
         else if (!strcmp(a, "--no-sprites")) wide_no_sprites = 1;

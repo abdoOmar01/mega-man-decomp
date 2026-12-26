@@ -16,7 +16,9 @@ pkg_check_modules(SDL2 REQUIRED sdl2)
 set(GEN "${CMAKE_SOURCE_DIR}/gen")
 set(GEN_SOURCES ${GEN}/dispatch.c)
 foreach(b RANGE 7)
-  list(APPEND GEN_SOURCES ${GEN}/bank${b}.c)
+  foreach(part RANGE 3)
+    list(APPEND GEN_SOURCES ${GEN}/bank${b}_${part}.c)
+  endforeach()
 endforeach()
 
 file(GLOB TOOL_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tools/*.py)
@@ -38,7 +40,7 @@ add_custom_command(
   VERBATIM)
 
 add_executable(megaman
-  runtime/main.c runtime/cpu.c runtime/ppu.c runtime/apu.c runtime/state.c runtime/uxrom.c runtime/wide.c runtime/settings.c runtime/decomp.c
+  runtime/main.c runtime/cpu.c runtime/ppu.c runtime/apu.c runtime/state.c runtime/uxrom.c runtime/wide.c runtime/grow.c runtime/settings.c runtime/decomp.c
   ${OVERRIDE_SOURCES}
   ${GEN_SOURCES} ${ROM_DATA})
 
