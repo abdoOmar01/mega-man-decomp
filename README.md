@@ -85,7 +85,7 @@ of the wide picture with the original one.
 
 | Part | State |
 |---|---|
-| Playable game | done; the ending is not covered by tests |
+| Playable game | done, with the ending |
 | 60 FPS, no flicker | done; no late frame and no lost object in random play from all screens |
 | Rooms, enemies and bosses in widescreen | done, up to 640 pixels (8:3) |
 | Scenery beside narrow rooms | done, chosen by a program and looked over once |

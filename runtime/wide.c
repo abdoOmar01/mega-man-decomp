@@ -61,6 +61,8 @@ static struct { int camera, up_down, to, other, wet; } now;
 
 /* ---- the map ---- */
 #define SCREENS 0x30
+#define ENDING 11                   /* as a stage */
+#define HOME 20                     /* the screen where it ends */
 #define ROOMS 0x30
 #define EXIT_RIGHT 1
 
@@ -86,6 +88,13 @@ static void load_map(void) {
         map.room[n].exits = b >> 5;
         for (int i = 0; i <= (b & 31) && s < SCREENS; i++) map.room_of[s++] = n;
         map.room[n].last = s - 1;
+    }
+    if (ram[STAGE] == ENDING && map.rooms < ROOMS) {    /* one long way home, which the list of rooms does not know */
+        int n = map.rooms++;
+        map.room[n - 1].exits = map.room[n].exits = 0;
+        map.room[n].first = HOME;
+        map.room[n].last = HOME + 11;
+        for (int s = HOME; s <= HOME + 11; s++) map.room_of[s] = n;
     }
 }
 
@@ -172,7 +181,11 @@ static void draw_map(uint8_t *out, int camera, int at, int y0, int y1, const int
         int x0 = col * 32 - (camera - at), side = col * 32 < left ? 0 : col * 32 >= right ? 1 : -1;
         uint8_t block[8];
         for (int by = 0; by < 8; by++) {
-            if (side < 0) block[by] = block_at(col >> 3, col & 7, by);
+            if (side < 0) {
+                /* nothing in the ROM goes on where the way home begins, but the same mountain is there once more, 11 blocks before */
+                int from = ram[STAGE] == ENDING && col >= (HOME + 11) * 8 ? col - 11 : col;
+                block[by] = block_at(from >> 3, from & 7, by);
+            }
             else {
                 int away = side ? col - right / 32 : left / 32 - 1 - col;
                 block[by] = scenery[map.bank][room_of(side ? (right >> 8) - 1 : left >> 8)][side][away < SCENERY ? away : SCENERY - 1][by];
@@ -556,6 +569,22 @@ static void extend_tiles(uint8_t *bg, int at) {
 }
 
 /* -> "at" */
+/* The names in the ending leave to the right. There the game still has them, as far as it did not write new ones.
+ * The strip closes when the way home ends, or half a name would stay in the last picture. */
+#define NAMES_TOP 144
+#define STILL_THERE 200             /* pixels */
+static void draw_names(uint8_t *out, int at) {
+    const ppu_frame_t *f = ppu_frame();
+    int margin = (wide_width - NES_W) / 2, wide = at < margin ? STILL_THERE * at / margin : STILL_THERE;
+    for (int y = NAMES_TOP; y < NES_H; y++)
+        for (int x = 0; x < wide && at + NES_W + x < wide_width; x++) {
+            int from = NES_W + x + f->line_x[y], line = (f->line_y[y] + y) % 240, t = ppu_tile(from >> 3 & 63, line >> 3), bit = 7 - (from & 7);
+            const uint8_t *c = chr_ram + ((f->line_ctrl[y] & 0x10) << 8 | (t & 255) << 4 | (line & 7));
+            int p = (c[0] >> bit & 1) | (c[8] >> bit & 1) << 1;
+            out[y * wide_width + at + NES_W + x] = p ? (t >> 8) << 2 | p : 0;
+        }
+}
+
 static int draw_room(uint8_t *bg) {
     const ppu_frame_t *f = ppu_frame();
     int row[NES_H];
@@ -563,6 +592,7 @@ static int draw_room(uint8_t *bg) {
     int at = place(now.camera);
     if (!now.up_down) {
         draw_map(bg, now.camera, at, 0, NES_H, row);
+        if (ram[STAGE] == ENDING) draw_names(bg, at);
         return at;
     }
     /* line where the lower room begins; the upper one scrolls out or in above it */
