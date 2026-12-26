@@ -594,10 +594,12 @@ void frame_complete(void) {
             }
         }
         if (frame_no % 32 == 0) choose_vsync();     /* the window may have moved */
+        apu_catchup();              /* the game may leave the sound alone for many frames, as when a stage is loaded */
         queue_audio();
         pace();
         present();
     } else {
+        apu_catchup();
         int16_t buf[4096];
         int n;
         while ((n = apu_take_samples(buf, 4096)) > 0)
