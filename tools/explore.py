@@ -31,7 +31,7 @@ CHOSEN = 424                    # frame of the save state, in the choice of the 
 BEGIN = 1080                    # frame when the player can move
 JOBS = max(1, (os.cpu_count() or 2) - 2)
 LIMIT = 40                      # seconds for one run; longer = the game hangs
-MENU = re.compile(r"room, (128|144|160|176),(48|64|80|96|112|128|144|160)$")        # the last wrong part of the picture
+MENU = re.compile(r"room, (128|144|160|176|192|208),(48|64|80|96|112|128|144|160)$")        # the last wrong part of the picture
 EXITS = {4: 1, 1: 2, 2: 3}      # b5-7 of the room -> direction in $26
 ROM = Rom()
 

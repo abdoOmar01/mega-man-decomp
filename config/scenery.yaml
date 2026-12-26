@@ -1,0 +1,8 @@
+# Scenery beside narrow rooms is chosen by tools/scenery.py. Where that looks wrong:
+#   "STAGE:ROOM left": repeat              the last column of the room again and again
+#   "STAGE:ROOM right": 12.3 12.4 13.0     these columns of the stage (screen.column), from the room outwards
+
+# the pipe outside would turn into water halfway
+"8:10 left": 24.7 24.6 24.5 24.4 24.3 24.2
+"8:11 left": 24.7 24.6 24.5 24.4 24.3 24.2
+"8:12 left": 24.7 24.6 24.5 24.4 24.3 24.2

@@ -120,6 +120,9 @@ static int place(int camera) {
     return (place_in(a, screen * SCREEN) * (256 - part) + place_in(b, (screen + 1) * SCREEN) * part + 128) >> 8;
 }
 
+#define SCENERY 6                   /* columns on each side, see tools/scenery.py */
+extern const uint8_t scenery[6][ROOMS][2][SCENERY][8];
+
 /* a block that Guts Man's weapon took away, or that is a door: what is there now? */
 static int block_at(int screen, int bx, int by) {
     const uint8_t *map_of = map.rom + ((map.rom[0xC30 + map.rom[0xC00 + screen] * 2] | map.rom[0xC31 + map.rom[0xC00 + screen] * 2] << 8) & 0x3FFF);
@@ -159,7 +162,10 @@ static void draw_map(uint8_t *out, int camera, int at, int y0, int y1, const int
         uint8_t block[8];
         for (int by = 0; by < 8; by++) {
             if (side < 0) block[by] = block_at(col >> 3, col & 7, by);
-            else block[by] = side ? block_at((right >> 8) - 1, 7, by) : block_at(left >> 8, 0, by);
+            else {
+                int away = side ? col - right / 32 : left / 32 - 1 - col;
+                block[by] = scenery[map.bank][room_of(side ? (right >> 8) - 1 : left >> 8)][side][away < SCENERY ? away : SCENERY - 1][by];
+            }
         }
         for (int y = y0; y < y1; y++) {
             int r = row[y], b = block[r >> 5], half = r >> 4 & 1;
@@ -195,14 +201,26 @@ typedef struct {
 } sprite_t;
 #define MAX_SPRITES 512
 #define NO_OBJECT 32
-typedef struct { int count; sprite_t s[MAX_SPRITES]; } list_t;
+typedef struct { int count; uint32_t wanted; sprite_t s[MAX_SPRITES]; } list_t;
 static list_t making, shown;
 static uint8_t made[256];           /* the game's list when it was finished */
 
 static void add_sprite(sprite_t s) { if (making.count < MAX_SPRITES) making.s[making.count++] = s; }
 
 /* the list is made anew */
-void hook_sprites_begin(void) { if (!suspended) making.count = 0; }
+/* objects the game means to show, for tools/flicker.py: not Mega Man blinking after a hit, no hidden ones */
+static uint32_t wanted(void) {
+    uint32_t all = 0;
+    for (int i = 0; i < SLOTS; i++)
+        if (ram[Y_OF + i] != FREE && !(ram[TYPE + i] == 0xFF && (ram[0x0420 + i] & 0x20)) && !(i == 0 && (ram[BLINKING] & 2))) all |= 1u << i;
+    return all;
+}
+
+void hook_sprites_begin(void) {
+    if (suspended) return;
+    making.count = 0;
+    making.wanted = wanted();
+}
 void hook_sprites_end(void) { if (!suspended) memcpy(made, ram + OAM, sizeof made); }
 
 static int moving_up_down;          /* the picture goes to a room above or below: 1 or 3 */
@@ -376,6 +394,7 @@ void wide_oam_dma(uint8_t page) {
     const uint8_t *now = ram + page * 256;
     int gone = 0, left = 0;
     shown.count = 0;
+    shown.wanted = making.wanted;
     for (int i = 0; i < 64; i++) {
         const uint8_t *o = now + i * 4;
         if (memcmp(o, made + i * 4, 4) && o[0] < 0xEF) shown.s[shown.count++] = (sprite_t){o[3], o[0], o[1], o[2], NO_OBJECT, ready ? IN_MIDDLE : IN_ROOM, 0, 0, -WIDE_MAX, WIDE_MAX * 2};
@@ -443,7 +462,7 @@ static void log_sprites(int at) {
     }
     fprintf(wide_sprite_log, "%ld", frame_no);
     for (int i = 0; i < SLOTS; i++)
-        if (all[i] || ram[Y_OF + i] != FREE) fprintf(wide_sprite_log, " %d:%02X:%d/%d:%d,%d,%d", i, ram[TYPE + i] == 0xFF ? ram[ENEMY_TYPE + i] : 0x100 + ram[TYPE + i], all[i], nes[i], inside[i], left[i], top[i]);
+        if (all[i] || ram[Y_OF + i] != FREE) fprintf(wide_sprite_log, " %d:%02X:%d/%d:%d,%d,%d:%d", i, ram[TYPE + i] == 0xFF ? ram[ENEMY_TYPE + i] : 0x100 + ram[TYPE + i], all[i], nes[i], inside[i], left[i], top[i], shown.wanted >> i & 1);
     fputc('\n', wide_sprite_log);
 }
 

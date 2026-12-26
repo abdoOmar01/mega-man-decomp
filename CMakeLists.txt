@@ -39,10 +39,17 @@ add_custom_command(
   DEPENDS ${CMAKE_SOURCE_DIR}/tools/rom.py ${ROM}
   VERBATIM)
 
+# scenery beside narrow rooms
+add_custom_command(
+  OUTPUT ${GEN}/scenery.c
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/scenery.py ${GEN}/scenery.c ${ROM}
+  DEPENDS ${CMAKE_SOURCE_DIR}/tools/scenery.py ${CMAKE_SOURCE_DIR}/tools/rooms.py ${CMAKE_SOURCE_DIR}/config/scenery.yaml ${ROM}
+  VERBATIM)
+
 add_executable(megaman
   runtime/main.c runtime/cpu.c runtime/ppu.c runtime/apu.c runtime/state.c runtime/uxrom.c runtime/wide.c runtime/grow.c runtime/settings.c runtime/decomp.c
   ${OVERRIDE_SOURCES}
-  ${GEN_SOURCES} ${ROM_DATA})
+  ${GEN_SOURCES} ${ROM_DATA} ${GEN}/scenery.c)
 
 target_include_directories(megaman PRIVATE runtime ${GEN} ${SDL2_INCLUDE_DIRS})
 target_compile_options(megaman PRIVATE "$<$<COMPILE_LANGUAGE:C>:-Wall;-Wno-unused-label;-Wno-unused-parameter>")

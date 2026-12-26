@@ -22,6 +22,7 @@ import explore  # noqa: E402
 
 FRAMES = 900
 FIRST_ENEMY = 16
+HELPER = "32"           # never seen, stays when a room is left
 INSIDE = 18             # pixels
 HIDDEN = 8              # frames it was not drawn: less is a kind of blinking
 BESIDE = 40             # pixels
@@ -32,7 +33,7 @@ def play(spot, a, folder):
     base = os.path.join(folder, "%d_%d" % (spot.stage, spot.screen))
     cmd = explore.start(spot, random.Random("%s %d" % (tuple(spot), a.seed)), FRAMES, base, leave=False)
     begin = explore.BEGIN
-    p = subprocess.run(cmd + ["--smooth", "--width", str(a.width), "--sprite-log", base + ".log"] + ["--original"] * a.original,
+    p = subprocess.run(cmd + (["--exact", "--width", "258"] if a.original else ["--smooth", "--width", str(a.width)]) + ["--sprite-log", base + ".log"],
                        capture_output=True, text=True)
     if p.returncode:
         sys.exit("%s: exit code %d\n%s" % (spot, p.returncode, p.stderr[-500:]))
@@ -41,11 +42,11 @@ def play(spot, a, folder):
         frame, *objects = line.split()
         frame, now = int(frame), {}
         for o in objects:
-            slot, kind, counts, place = o.split(":")
-            now[int(slot)] = (kind, int(counts.split("/")[0])) + tuple(map(int, place.split(",")))
-        if not any(slot >= FIRST_ENEMY for slot in now):
-            empty = frame
-        for slot, (kind, drawn, inside, left, top) in now.items():
+            slot, kind, counts, place, wanted = o.split(":")
+            now[int(slot)] = (kind, int(counts.split("/")[0])) + tuple(map(int, place.split(","))) + (wanted == "1",)
+        if not any(slot >= FIRST_ENEMY and o[0] != HELPER for slot, o in now.items()) or not any(o[1] for o in now.values()):
+            empty = frame           # (nothing at all is drawn while the weapon menu is open)
+        for slot, (kind, drawn, inside, left, top, wanted) in now.items():
             if slot < FIRST_ENEMY:
                 continue
             old = known.get(slot)
@@ -55,7 +56,7 @@ def play(spot, a, folder):
                 others = [abs(o[3] - left) + abs(o[4] - top) for s, o in now.items() if s != slot and o[1]]
                 if min(others, default=999) > BESIDE:
                     found.append((kind, frame, frame - old["born"], left, top))
-            if drawn:
+            if drawn or (not wanted and frame - old["born"] > 1):   # or the game hides it, such as the blocks that come and go (new ones are not marked yet)
                 old["drawn"] = frame
             old["last"] = frame
     os.remove(base + ".log")
@@ -67,7 +68,7 @@ def main():
     ap.add_argument("--width", type=int, default=426)
     ap.add_argument("--step", type=int, default=1, help="every n-th screen")
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--original", action="store_true")
+    ap.add_argument("--original", action="store_true", help="as on the NES (almost: 258 pixels, since nothing is logged at 256), to compare")
     ap.add_argument("--jobs", type=int, default=explore.JOBS)
     a = ap.parse_args()
     explore.prepare()
