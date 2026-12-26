@@ -4,15 +4,14 @@
 #include <string.h>
 #include "nes.h"
 #include "runtime.h"
+#include "wide.h"
+#include "decomp.h"
 
 uint8_t rA, rX, rY, rS = 0xFD;
 uint8_t fC, fZ, fN, fV, fI = 1, fD;
 uint8_t ram[0x800];
 uint64_t cycles;
 uint64_t next_event;
-
-uint8_t prg_bank;
-const uint8_t *bank_ptr = prg_rom;
 
 #define SHADOW_MAX 4096
 shadow_t shadow[SHADOW_MAX];
@@ -30,8 +29,8 @@ uint64_t stat_interp_calls, stat_interp_insns, stat_dispatch;
 static uint32_t misses[MISS_MAX];
 static int nmisses;
 
-static void note_miss(uint8_t bank, uint16_t addr) {
-    uint32_t key = (bank << 16) | addr;
+static void note_miss(int bank, uint16_t addr) {
+    uint32_t key = ((bank & 0xFF) << 16) | addr;
     for (int i = 0; i < nmisses; i++)
         if (misses[i] == key) return;
     if (nmisses < MISS_MAX) misses[nmisses++] = key;
@@ -47,11 +46,9 @@ void runtime_stats(void) {
 }
 
 /* ---- coverage: instructions executed by the interpreter ---- */
-static uint8_t cov_exec[8][0x4000];   /* 1 = instruction start executed */
-static uint8_t cov_entry[8][0x4000];  /* 1 = entered via call/jump/dispatch */
+static uint8_t cov_exec[PRG_BANKS][0x4000];   /* 1 = instruction start executed */
+static uint8_t cov_entry[PRG_BANKS][0x4000];  /* 1 = entered via call/jump/dispatch */
 static int cov_dirty;
-
-static inline int bank_of(uint16_t a) { return a >= 0xC000 ? 7 : prg_bank; }
 
 static void cov_mark_entry(uint16_t a) {
     if (a < 0x8000) return;
@@ -62,12 +59,12 @@ static void cov_mark_entry(uint16_t a) {
 void coverage_write(const char *path) {
     if (!cov_dirty) return;
     /* merge with existing file content */
-    static uint8_t old_exec[8][0x4000], old_entry[8][0x4000];
+    static uint8_t old_exec[PRG_BANKS][0x4000], old_entry[PRG_BANKS][0x4000];
     FILE *f = fopen(path, "r");
     if (f) {
         char kind; int b; unsigned a;
         while (fscanf(f, " %c %d %x", &kind, &b, &a) == 3) {
-            if (b < 0 || b > 7) continue;
+            if (b < 0 || b >= PRG_BANKS) continue;
             if (kind == 'X') old_exec[b][a & 0x3FFF] = 1;
             else if (kind == 'E') old_entry[b][a & 0x3FFF] = 1;
         }
@@ -75,8 +72,8 @@ void coverage_write(const char *path) {
     }
     f = fopen(path, "w");
     if (!f) return;
-    for (int b = 0; b < 8; b++) {
-        uint16_t base = b == 7 ? 0xC000 : 0x8000;
+    for (int b = 0; b < PRG_BANKS; b++) {
+        uint16_t base = b == FIXED_BANK ? 0xC000 : 0x8000;
         for (int i = 0; i < 0x4000; i++) {
             if (cov_entry[b][i] || old_entry[b][i]) fprintf(f, "E %d %04X\n", b, base + i);
             if (cov_exec[b][i] || old_exec[b][i]) fprintf(f, "X %d %04X\n", b, base + i);
@@ -84,6 +81,10 @@ void coverage_write(const char *path) {
     }
     fclose(f);
 }
+
+/* the last instructions of the interpreter, for crash reports */
+static struct { uint16_t pc; uint8_t bank, a, x, y, s; } trail[256];
+static uint8_t trail_at;
 
 void fatal(const char *fmt, ...) {
     va_list ap;
@@ -93,14 +94,23 @@ void fatal(const char *fmt, ...) {
     fprintf(stderr, "\n  A=%02X X=%02X Y=%02X S=%02X bank=%d ssp=%d cycles=%llu\n",
             rA, rX, rY, rS, prg_bank, ssp, (unsigned long long)cycles);
     va_end(ap);
+    if (verbose && force_interp)
+        for (int i = 256 - 160; i < 256; i++) {
+            uint8_t k = trail_at + i;
+            fprintf(stderr, "%s%d:%04X A%02X X%02X Y%02X S%02X", i % 5 ? "  " : "\n  ", trail[k].bank, trail[k].pc, trail[k].a, trail[k].x, trail[k].y, trail[k].s);
+        }
+    fputc('\n', stderr);
     runtime_shutdown();
+    va_start(ap, fmt);
+    show_fatal(fmt, ap);
+    va_end(ap);
     exit(1);
 }
 
 /* ---- control flow ---- */
 void rts_slow(uint16_t resume) {
     for (int k = ssp - 2; k >= 0; k--) {
-        if (shadow[k].ret == resume) { ssp = k; return; }  /* unwind */
+        if (shadow[k].ret == resume && shadow[k].s == rS) { ssp = k; return; }  /* unwind */
     }
     /* RTS used as a computed jump */
     next_addr = resume;
@@ -118,6 +128,7 @@ void txs_check(uint16_t next_pc) {
     ssp = n;
     if (n == 0 && old > 0) {
         /* stack reset: every live C frame is dead, restart from top level */
+        if (suspended) trial_failed();
         top_resume = next_pc;
         longjmp(top_jmp, 1);
     }
@@ -125,6 +136,7 @@ void txs_check(uint16_t next_pc) {
 
 void run_trampoline(void) {
     while (next_fn || next_pending) {
+        if (ssp > 0 && shadow[ssp - 1].s <= rS) { ssp--; return; }     /* our caller goes on with the jump */
         if (next_fn) {
             fn_t f = next_fn;
             next_fn = 0;
@@ -146,7 +158,7 @@ void dispatch(uint16_t addr) {
     }
 }
 
-void do_nmi(uint16_t pc) {
+static void interrupt(uint16_t pc, uint16_t vector) {
     push16(pc);
     push(get_p(0));
     fI = 1;
@@ -155,10 +167,19 @@ void do_nmi(uint16_t pc) {
     shadow[ssp].ret = pc;
     shadow[ssp].s = rS + 3;
     ssp++;
-    uint16_t vec = rd(0xFFFA) | (rd(0xFFFB) << 8);
+    uint16_t vec = rd(vector) | (rd(vector + 1) << 8);
     dispatch(vec);
     run_trampoline();
-    if (ssp != lvl) fatal("NMI handler did not return normally (ssp %d, expected %d)", ssp, lvl);
+    if (ssp != lvl) fatal("interrupt handler did not return normally (ssp %d, expected %d)", ssp, lvl);
+}
+
+int interrupt_depth;
+
+void do_nmi(uint16_t pc) {
+    interrupt_depth++;
+    interrupt(pc, 0xFFFA);
+    interrupt_depth--;
+    wide_nmi_done();
 }
 
 void bad_opcode(uint16_t pc) {
@@ -172,9 +193,36 @@ void bad_opcode(uint16_t pc) {
 static int interp_callout(fn_t f, int base, uint16_t *pc) {
     f();
     run_trampoline();
+    while (next_fn || next_pending) {       /* the frame was dead */
+        if (ssp <= base) return 1;
+        run_trampoline();
+    }
     if (ssp < base) return 1;
     *pc = shadow[ssp].ret;
     return 0;
+}
+
+/* The interpreter jumps to pc. -> 1 if it must return to the trampoline that
+ * called it: compiled code goes on there, or the frame is dead. */
+static int interp_jump(int base, uint16_t pc) {
+    while (ssp > base && shadow[ssp - 1].s <= rS) ssp--;
+    if (ssp > base) return 0;
+    fn_t f = force_interp ? NULL : lookup_fn(bank_of(pc), pc);
+    if (!f && !(base > 0 && shadow[base - 1].s <= rS)) return 0;
+    if (f) next_fn = f;
+    else { next_addr = pc; next_pending = 1; }
+    return 1;
+}
+
+static uint8_t hook_at[0x2000];      /* bitmap: some bank has a hook at this address */
+
+void hooks_init(void) {
+    for (const hook_t *h = hook_table; h->fn; h++) hook_at[h->addr >> 3] |= 1 << (h->addr & 7);
+}
+
+static void run_hooks(uint16_t pc) {
+    for (const hook_t *h = hook_table; h->fn; h++)
+        if (h->addr == pc && h->bank == bank_of(pc)) h->fn();
 }
 
 void interp(uint16_t pc) {
@@ -182,8 +230,10 @@ void interp(uint16_t pc) {
     cov_mark_entry(pc);
     stat_interp_calls++;
     for (;;) {
+        if (hook_at[pc >> 3] >> (pc & 7) & 1) run_hooks(pc);
         SYNC(pc);
         stat_interp_insns++;
+        trail[trail_at].pc = pc; trail[trail_at].bank = bank_of(pc); trail[trail_at].a = rA; trail[trail_at].x = rX; trail[trail_at].y = rY; trail[trail_at++].s = rS;
         uint8_t op = rd(pc);
         if (pc >= 0x8000) { cov_exec[bank_of(pc)][pc & 0x3FFF] = 1; cov_dirty = 1; }
         uint8_t b1 = rd(pc + 1);
@@ -326,7 +376,9 @@ void interp(uint16_t pc) {
         /* jumps */
         case 0x4C: {
             CYC(3);
+            if (bank_of(pc) != bank_of(w)) cov_mark_entry(w);   /* static analysis may not know the bank */
             pc = w;
+            if (interp_jump(base, pc)) return;
             fn_t f = force_interp ? NULL : lookup_fn(bank_of(pc), pc);
             if (f) { if (interp_callout(f, base, &pc)) return; }
             break;
@@ -337,6 +389,7 @@ void interp(uint16_t pc) {
             uint16_t hi = (w & 0xFF00) | ((w + 1) & 0xFF);
             pc = rd(w) | (rd(hi) << 8);
             cov_mark_entry(pc);
+            if (interp_jump(base, pc)) return;
             fn_t f = force_interp ? NULL : lookup_fn(bank_of(pc), pc);
             if (f) { if (interp_callout(f, base, &pc)) return; }
             break;
@@ -344,11 +397,12 @@ void interp(uint16_t pc) {
         case 0x20: {
             CYC(6);
             uint16_t resume = pc + 3;
+            /* frames whose return address was taken from the stack will never return */
+            while (ssp > base && shadow[ssp - 1].s <= rS) ssp--;
             push16(pc + 2);
             shadow[ssp].ret = resume;
             shadow[ssp].s = rS + 2;
             ssp++;
-            if (ssp >= SHADOW_MAX) fatal("shadow stack overflow");
             pc = w;
             cov_mark_entry(pc);
             fn_t f = force_interp ? NULL : lookup_fn(bank_of(pc), pc);
@@ -361,13 +415,14 @@ void interp(uint16_t pc) {
             else { CYC(6); set_p(pull()); resume = pull16(); }
             int k;
             for (k = ssp - 1; k >= 0; k--)
-                if (shadow[k].ret == resume) break;
+                if (shadow[k].ret == resume && shadow[k].s == rS) break;
             pc = resume;
             if (k >= 0) {
                 ssp = k;
                 if (k < base) return;
             } else {
                 cov_mark_entry(pc);  /* computed jump target */
+                if (interp_jump(base, pc)) return;
             }
             break;
         }

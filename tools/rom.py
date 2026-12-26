@@ -1,53 +1,64 @@
-"""iNES ROM loader for Mega Man (USA), mapper 2 (UxROM)."""
+"""iNES ROM loader for Mega Man (USA), mapper 2 (UxROM).
+
+Code locations are (bank, address). Banks are 16 KB; bank 7 is always at $C000-$FFFF.
+The graphics are among the data in the banks: the cartridge has RAM for them.
+"""
+import glob
 import hashlib
 import os
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_ROM = os.path.join(ROOT, "Mega Man (USA).nes")
 EXPECTED_SHA1 = "2f88381557339a14c20428455f6991c1eb902c99"
-
 BANK_SIZE = 0x4000
 FIXED_BANK = 7
 
 
+def find_rom():
+    """the right ROM in the project folder, whatever its name; else any"""
+    files = sorted(glob.glob(os.path.join(glob.escape(ROOT), "*.nes")))
+    for p in files:
+        with open(p, "rb") as f:
+            if hashlib.sha1(f.read()).hexdigest() == EXPECTED_SHA1:
+                return p
+    return files[0] if files else os.path.join(ROOT, "megaman.nes")
+
+
+DEFAULT_ROM = find_rom()
+
+
 class Rom:
     def __init__(self, path=DEFAULT_ROM):
-        data = open(path, "rb").read()
+        with open(path, "rb") as f:
+            data = f.read()
         if data[:4] != b"NES\x1a":
             raise ValueError("not an iNES file")
         self.sha1 = hashlib.sha1(data).hexdigest()
-        self.prg_banks = data[4]
-        self.chr_banks = data[5]
         self.mapper = (data[6] >> 4) | (data[7] & 0xF0)
-        self.vertical = bool(data[6] & 1)
-        prg = data[16:16 + self.prg_banks * BANK_SIZE]
-        self.prg = prg
-        self.banks = [prg[i * BANK_SIZE:(i + 1) * BANK_SIZE] for i in range(self.prg_banks)]
+        self.prg = data[16:16 + data[4] * BANK_SIZE]
+        self.chr_size = data[5] * 0x2000
+        self.prg_banks = len(self.prg) // BANK_SIZE
+        self.banks = [self.prg[i * BANK_SIZE:(i + 1) * BANK_SIZE] for i in range(self.prg_banks)]
 
     def check(self):
+        wrong = ""
         if self.sha1 != EXPECTED_SHA1:
-            print("warning: ROM SHA-1 %s does not match expected %s" % (self.sha1, EXPECTED_SHA1))
-        assert self.mapper == 2 and self.prg_banks == 8 and self.chr_banks == 0
-
-    def bank_base(self, bank):
-        return 0xC000 if bank == FIXED_BANK else 0x8000
-
-    def read(self, bank, addr, n=1):
-        """Read bytes at CPU address in the context of `bank` mapped at $8000."""
-        if addr >= 0xC000:
-            b, off = FIXED_BANK, addr - 0xC000
-        elif addr >= 0x8000:
-            b, off = bank, addr - 0x8000
-        else:
-            raise ValueError("not ROM: %04X" % addr)
-        return self.banks[b][off:off + n]
+            wrong = "\nThis is a different ROM (SHA-1 %s).\nOnly the one with SHA-1 %s works: all code addresses belong to it." % (
+                self.sha1, EXPECTED_SHA1)
+        if (self.mapper, len(self.prg), self.chr_size) != (2, 0x20000, 0):
+            raise SystemExit("not a Mega Man ROM (need UxROM, 128 KB PRG, no CHR)" + wrong)
+        if wrong:
+            raise SystemExit(wrong.strip())
 
     def byte(self, bank, addr):
-        return self.read(bank, addr)[0]
+        """Byte at a CPU address; `bank` is the one mapped at $8000."""
+        if addr >= 0xC000:
+            return self.prg[FIXED_BANK * BANK_SIZE + addr - 0xC000]
+        if addr >= 0x8000:
+            return self.prg[bank * BANK_SIZE + (addr & 0x3FFF)]
+        raise ValueError("not ROM: %04X" % addr)
 
     def word(self, bank, addr):
-        d = self.read(bank, addr, 2)
-        return d[0] | (d[1] << 8)
+        return self.byte(bank, addr) | (self.byte(bank, addr + 1) << 8)
 
     def vectors(self):
         return {
@@ -57,27 +68,23 @@ class Rom:
         }
 
 
-def emit_prg_c(rom, path):
-    """Write the PRG ROM as a C array (generated at build time, never committed)."""
+def emit_rom_c(rom, path):
+    """Write the ROM as a C array (generated at build time, never committed)."""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     with open(path, "w") as f:
-        f.write("/* generated from the user's ROM by tools/rom.py - do not commit */\n")
-        f.write("#include <stdint.h>\nconst uint8_t prg_rom[8 * 0x4000] = {\n")
-        prg = rom.prg
-        for i in range(0, len(prg), 32):
-            f.write(",".join(str(b) for b in prg[i:i + 32]) + ",\n")
+        f.write("/* generated from the user's ROM by tools/rom.py - do not commit */\n#include \"nes.h\"\n")
+        f.write("const uint8_t prg_rom[%d] = {\n" % len(rom.prg))
+        for i in range(0, len(rom.prg), 32):
+            f.write(",".join(str(b) for b in rom.prg[i:i + 32]) + ",\n")
         f.write("};\n")
 
 
 if __name__ == "__main__":
     import sys
-    if len(sys.argv) == 4 and sys.argv[1] == "--emit-prg":
-        r = Rom(sys.argv[2])
-        r.check()
-        emit_prg_c(r, sys.argv[3])
-        sys.exit(0)
-    r = Rom()
+    r = Rom(sys.argv[2] if len(sys.argv) > 2 else DEFAULT_ROM)
     r.check()
-    print("sha1", r.sha1, "mapper", r.mapper, "prg banks", r.prg_banks,
-          "vertical" if r.vertical else "horizontal")
-    print({k: "%04X" % v for k, v in r.vectors().items()})
+    if len(sys.argv) > 1:
+        emit_rom_c(r, sys.argv[1])
+    else:
+        print("sha1", r.sha1, "mapper", r.mapper, "prg banks", r.prg_banks)
+        print({k: "%04X" % v for k, v in r.vectors().items()})

@@ -1,10 +1,11 @@
 """Minimal two-pass assembler for the listings written by disasm.py.
 
-Verifies the disassembly: re-assembling build/asm/bank*.asm must reproduce
-the PRG ROM byte for byte.  Usage: python tools/asm.py [asm_dir]
+Verifies the disassembly: writes it to build/asm with disasm.py (unless a folder
+is given) and assembles it again, which must give the PRG ROM byte for byte.  Usage: python tools/asm.py [asm_dir]
 """
 import os
 import re
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -66,12 +67,12 @@ def value(sym, labels):
 
 
 def assemble_all(asm_dir):
-    files = sorted(f for f in os.listdir(asm_dir) if re.fullmatch(r"bank\d\.asm", f))
+    files = sorted(f for f in os.listdir(asm_dir) if re.fullmatch(r"bank\d+\.asm", f))
     parsed = {}
     labels = {}
     # pass 1: addresses of labels
     for fn in files:
-        bank = int(fn[4])
+        bank = int(fn[4:-4])
         pc = None
         items = []
         for ln in open(os.path.join(asm_dir, fn)):
@@ -139,17 +140,22 @@ def assemble_all(asm_dir):
 def main():
     asm_dir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "build", "asm")
     rom = Rom()
+    if len(sys.argv) < 2:
+        subprocess.run([sys.executable, os.path.join(ROOT, "tools", "disasm.py")], check=True, stdout=subprocess.DEVNULL)
     banks = assemble_all(asm_dir)
     ok = True
-    for b in range(8):
+    good = 0
+    for b in range(rom.prg_banks):
         got = banks.get(b, b"")
-        if got != rom.banks[b]:
+        want = rom.banks[b]
+        if got != want:
             ok = False
-            first = next((i for i in range(min(len(got), len(rom.banks[b]))) if got[i] != rom.banks[b][i]),
-                         min(len(got), len(rom.banks[b])))
-            print("bank %d: MISMATCH (len %d vs %d, first diff at offset %04X)" % (b, len(got), len(rom.banks[b]), first))
+            first = next((i for i in range(min(len(got), len(want))) if got[i] != want[i]),
+                         min(len(got), len(want)))
+            print("bank %d: MISMATCH (len %d vs %d, first diff at offset %04X)" % (b, len(got), len(want), first))
         else:
-            print("bank %d: OK" % b)
+            good += 1
+    print("%d of %d listings match" % (good, rom.prg_banks))
     print("reassembly", "matches ROM" if ok else "FAILED")
     sys.exit(0 if ok else 1)
 

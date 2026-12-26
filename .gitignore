@@ -6,3 +6,6 @@ build/
 # hashes and inputs only (no ROM data) and are meant to be committed.
 __pycache__/
 *.sav
+*.state
+megaman.ini
+assets/

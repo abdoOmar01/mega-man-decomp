@@ -3,6 +3,7 @@
 #include <math.h>
 #include "nes.h"
 #include "runtime.h"
+#include "decomp.h"
 
 #define CPU_HZ 1789773.0
 
@@ -77,6 +78,9 @@ static int s_head, s_tail;
 static double s_acc, s_frac;
 static int s_count;
 static double hp_prev_in, hp_prev_out;
+/* Nobody listens (headless tests): only run what the CPU can observe through
+ * $4015, i.e. length counters and DMC progress. */
+int apu_silent;
 
 void apu_reset(void) {
     memset(&p1, 0, sizeof p1);
@@ -233,7 +237,15 @@ static void push_sample(float s) {
     s_head = next;
 }
 
+double apu_stretch = 1;
+
 static void apu_cycle(void) {
+    if (apu_silent) {
+        dmc_tick();
+        frame_step();
+        apu_cycles++;
+        return;
+    }
     /* timers */
     if (apu_cycles & 1) {
         pulse_tick(&p1);
@@ -263,7 +275,7 @@ static void apu_cycle(void) {
     float out = pulse_mix[s1 + s2] + tnd_mix[3 * st + 2 * sn + dmc.output];
     s_acc += out;
     s_count++;
-    s_frac += APU_RATE / CPU_HZ;
+    s_frac += APU_RATE / CPU_HZ * apu_stretch;
     if (s_frac >= 1.0) {
         s_frac -= 1.0;
         push_sample((float)(s_acc / s_count));
@@ -273,7 +285,21 @@ static void apu_cycle(void) {
 }
 
 void apu_catchup(void) {
-    while (apu_cycles < cycles) apu_cycle();
+    uint64_t now = hardware_time();
+    while (apu_cycles < now) {
+        if (apu_silent && dmc.timer && (dmc.buffer_full || !dmc.remaining)) {   /* jump to where something happens */
+            uint32_t next = frame_cycle < 7457 ? 7457 : frame_cycle < 14913 ? 14913 : frame_cycle < 22371 ? 22371 : frame_mode ? 37281 : 29829;
+            uint64_t n = now - apu_cycles;
+            if (n > dmc.timer) n = dmc.timer;
+            if (frame_cycle >= next) n = 0;
+            else if (n > next - 1 - frame_cycle) n = next - 1 - frame_cycle;
+            dmc.timer -= n;
+            frame_cycle += n;
+            apu_cycles += n;
+            if (n) continue;
+        }
+        apu_cycle();
+    }
 }
 
 int apu_take_samples(int16_t *out, int max) {
@@ -314,7 +340,7 @@ static void pulse_write(pulse_t *p, int reg, uint8_t d) {
 
 uint8_t apu_read(uint16_t a) {
     if (a == 0x4015) {
-        apu_catchup();
+        if (!FROZEN) apu_catchup();
         return (p1.length ? 1 : 0) | (p2.length ? 2 : 0) | (tri.length ? 4 : 0) |
                (noi.length ? 8 : 0) | (dmc.remaining ? 16 : 0);
     }
@@ -322,6 +348,10 @@ uint8_t apu_read(uint16_t a) {
 }
 
 void apu_write(uint16_t a, uint8_t d) {
+    if (suspended) {
+        suspended_apu_write(a, d);
+        if (!timed) return;
+    }
     apu_catchup();
     switch (a) {
     case 0x4000: case 0x4001: case 0x4002: case 0x4003: pulse_write(&p1, a & 3, d); break;

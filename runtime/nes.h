@@ -11,11 +11,19 @@
  * RTS pops the 6502 stack and:
  *   - matches the shadow top        -> plain C return
  *   - matches a deeper shadow entry -> unwind (every frame above returns)
+ *     (a match needs both the return address and the stack pointer)
  *   - matches nothing               -> computed jump (RTS trick): the target
  *                                      is handed to the caller's trampoline.
  * Jumps leaving a function (JMP to another entry, JMP (ind)) also go through
  * the trampoline in the nearest JSR site, so the C stack depth always equals
  * the number of live 6502 subroutine calls.
+ *
+ * Code may also take its return address from the stack and jump on. Its frame is
+ * then dead: the trampoline removes it and hands the jump to the caller's, so
+ * that a loop of such jumps does not pile up C calls.
+ *
+ * Code locations are (bank, address). Banks are 16 KB; bank 7 is always at
+ * $C000-$FFFF.
  */
 #ifndef MM_NES_H
 #define MM_NES_H
@@ -34,10 +42,13 @@ extern uint64_t cycles;      /* CPU cycles since power on */
 extern uint64_t next_event;  /* cycles value at which sync() must run */
 
 /* ---- ROM / mapper (UxROM) ---- */
-extern const uint8_t prg_rom[8 * 0x4000];
-extern uint8_t prg_bank;               /* bank mapped at $8000 */
+#define PRG_BANKS 8
+#define FIXED_BANK 7
+extern const uint8_t prg_rom[PRG_BANKS * 0x4000];
+extern uint8_t prg_bank;               /* mapped at $8000 */
 extern const uint8_t *bank_ptr;        /* prg_rom + prg_bank*0x4000 */
-#define FIXED_PTR (prg_rom + 7 * 0x4000)
+#define FIXED_PTR (prg_rom + FIXED_BANK * 0x4000)
+void mapper_write(uint16_t a, uint8_t v);
 
 /* ---- shadow stack ---- */
 typedef struct { uint16_t ret; uint8_t s; } shadow_t;
@@ -58,7 +69,7 @@ void dispatch(uint16_t addr);           /* call code at addr in current bank */
 void run_trampoline(void);
 void interp(uint16_t pc);
 void bad_opcode(uint16_t pc);
-fn_t lookup_fn(uint8_t bank, uint16_t addr);
+fn_t lookup_fn(int bank, uint16_t addr);
 
 /* ---- memory access ---- */
 static inline uint8_t rd(uint16_t a) {
@@ -67,16 +78,14 @@ static inline uint8_t rd(uint16_t a) {
     if (a >= 0x8000) return bank_ptr[a - 0x8000];
     return io_read(a);
 }
-static inline void mapper_write(uint16_t a, uint8_t v) {
-    /* bus conflict: value ANDed with ROM byte at the address */
-    uint8_t b = v & rd(a) & 7;
-    prg_bank = b;
-    bank_ptr = prg_rom + b * 0x4000;
-}
 static inline void wr(uint16_t a, uint8_t v) {
     if (a < 0x2000) ram[a & 0x7FF] = v;
     else if (a >= 0x8000) mapper_write(a, v);
     else io_write(a, v);
+}
+/* bank number used in code locations for an address, -1 for RAM */
+static inline int bank_of(uint16_t a) {
+    return a >= 0xC000 ? FIXED_BANK : a >= 0x8000 ? prg_bank : -1;
 }
 static inline uint16_t rd16zp(uint8_t z) {
     return ram[z] | (ram[(uint8_t)(z + 1)] << 8);
@@ -131,18 +140,36 @@ static inline uint8_t op_ror(uint8_t v) { uint8_t c = fC; fC = v & 1; v = (v >> 
     ssp++;                                                   \
     callexpr;                                                \
     run_trampoline();                                        \
-    if (ssp < _lvl) return;                                  \
+    if (ssp < _lvl || next_fn || next_pending) return;       \
+} while (0)
+
+/* after a call made from switchable bank `b`: if the callee left another bank
+ * mapped, continue in that bank's code */
+#define BANK_CHECK(b, resume) do {                           \
+    if (prg_bank != (b)) JUMP_ADDR(resume);                  \
+} while (0)
+
+/* the same for a routine that takes its parameters from the bytes after the call,
+ * and returns behind them */
+#define JSR_INLINE(data, ret_resume, callexpr) do {         \
+    push16((uint16_t)((data) - 1));                          \
+    int _lvl = ssp;                                          \
+    shadow[ssp].ret = (ret_resume); shadow[ssp].s = rS + 2;  \
+    ssp++;                                                   \
+    callexpr;                                                \
+    run_trampoline();                                        \
+    if (ssp < _lvl || next_fn || next_pending) return;       \
 } while (0)
 
 #define RTS() do {                                           \
     uint16_t _r = (uint16_t)(pull16() + 1);                  \
-    if (ssp > 0 && shadow[ssp - 1].ret == _r) { ssp--; return; } \
+    if (ssp > 0 && shadow[ssp - 1].ret == _r && shadow[ssp - 1].s == rS) { ssp--; return; } \
     rts_slow(_r); return;                                    \
 } while (0)
 
 #define RTI() do {                                           \
-    set_p(pull()); uint16_t _r = pull16();                   \
-    if (ssp > 0 && shadow[ssp - 1].ret == _r) { ssp--; return; } \
+    set_p(pull()); uint16_t _r = pull16();      \
+    if (ssp > 0 && shadow[ssp - 1].ret == _r && shadow[ssp - 1].s == rS) { ssp--; return; } \
     rti_slow(_r); return;                                    \
 } while (0)
 
@@ -152,5 +179,8 @@ static inline uint8_t op_ror(uint8_t v) { uint8_t c = fC; fC = v & 1; v = (v >> 
 /* ---- misc ---- */
 void fatal(const char *fmt, ...);
 extern int verbose;
+
+typedef struct { uint8_t bank; uint16_t addr; void (*fn)(void); } hook_t;
+extern const hook_t hook_table[];       /* gen/dispatch.c */
 
 #endif

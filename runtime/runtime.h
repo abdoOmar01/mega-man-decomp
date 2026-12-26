@@ -2,6 +2,7 @@
 #ifndef RUNTIME_H
 #define RUNTIME_H
 
+#include <stdarg.h>
 #include <stdint.h>
 #include <setjmp.h>
 #include <stddef.h>
@@ -22,7 +23,22 @@ void runtime_stats(void);
                else memcpy(&(var), (buf) + (off), sizeof(var)); }      \
     (off) += sizeof(var); } while (0)
 size_t ppu_state(uint8_t *buf, int save);
+size_t ppu_regs_state(uint8_t *buf, int save);     /* without the picture */
 size_t apu_state(uint8_t *buf, int save);
+size_t mapper_state(uint8_t *buf, int save);
+
+/* main.c */
+extern int interrupt_depth;        /* cpu.c */
+extern int smooth;                 /* no sprite limits, no slowdown */
+#define BOOST_CYCLES (4 * 29781)
+extern uint64_t boost_from, boost_end;  /* extra CPU time, see sync(); 0 = none running */
+/* time as the PPU and APU see it: they stand still while the CPU gets extra time */
+static inline uint64_t hardware_time(void) { return boost_end ? boost_from : cycles; }
+
+extern uint8_t chr_ram[0x2000];    /* ppu.c: the graphics */
+
+/* uxrom.c */
+void mapper_reset(void);
 
 /* ppu.c */
 #define NES_W 256
@@ -37,6 +53,7 @@ void ppu_write(uint16_t a, uint8_t v);
 void ppu_oam_dma(uint8_t page);
 
 /* apu.c */
+extern int apu_silent;
 void apu_reset(void);
 void apu_catchup(void);
 uint8_t apu_read(uint16_t a);
@@ -44,21 +61,19 @@ void apu_write(uint16_t a, uint8_t v);
 /* drains generated samples (mono int16 at APU_RATE) */
 int apu_take_samples(int16_t *out, int max);
 #define APU_RATE 48000
+extern double apu_stretch;         /* samples made per sample due; keeps sound and picture in step */
 
 /* state.c */
 size_t state_size(void);
+size_t trial_state(uint8_t *buf, int save);        /* what decomp.c rolls back */
 void state_capture(uint8_t *buf, uint16_t pc);
+void state_apply(const uint8_t *buf);              /* everything but where the program is */
 void state_restore(const uint8_t *buf) __attribute__((noreturn));
 int state_save_file(const char *path, uint16_t pc);
 uint8_t *state_load_file(const char *path);
 
-/* bot.c */
-int bot_active(void);
-int bot_parse(int argc, char **argv, int *i);
-void bot_boundary(uint16_t pc);
-
 /* main.c */
-extern long frame_no;
+extern long frame_no, opt_frames;
 size_t io_state(uint8_t *buf, int save);
 uint8_t input_get(long index);
 void input_set(long index, uint8_t b);
@@ -66,5 +81,10 @@ void input_truncate(long len);
 extern uint8_t pad_state;          /* bit0=A,1=B,2=Select,3=Start,4=Up,5=Down,6=Left,7=Right */
 void frame_complete(void);         /* called by PPU at vblank start */
 void runtime_shutdown(void);
+
+void hooks_init(void);
+
+/* main.c: a message box, for players without a console */
+void show_fatal(const char *fmt, va_list ap);
 
 #endif

@@ -15,10 +15,13 @@ class Symbols:
     def __init__(self, cfg):
         self.ram = {}      # addr -> (name, base)
         self.defs = {}     # name -> (addr, size)
+        self.arrays = set()     # names of 2-byte variables that are arrays, not numbers
         for k, v in (cfg.get("ram_names") or {}).items():
             a = int(str(k), 16)
             name, size = (v, 1) if isinstance(v, str) else (v[0], int(v[1]))
             self.defs[name] = (a, size)
+            if not isinstance(v, str) and len(v) > 2:
+                self.arrays.add(name)
             for i in range(size):
                 self.ram.setdefault(a + i, (name, a))
         for a, n in HW.items():

@@ -8,17 +8,36 @@ compared frame by frame.
 A function defined by hand in src/*.c (same name) overrides the generated one.
 """
 import glob
+import io
 import os
 import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from disasm import Analyzer, FIXED, load_config  # noqa: E402
+from disasm import Analyzer, FIXED, load_config, region  # noqa: E402
 from m6502 import BRANCHES  # noqa: E402
-from rom import Rom, ROOT, emit_prg_c  # noqa: E402
+from rom import Rom, ROOT, DEFAULT_ROM  # noqa: E402
 from symbols import Symbols  # noqa: E402
 
 SYMS = None  # set in main()
+CODE_FROM = 0
+
+
+class GenFile(io.StringIO):
+    """Output file that is only touched if its content changed (keeps rebuilds small)."""
+
+    def __init__(self, path):
+        super().__init__(newline="\n")
+        self.path = path
+
+    def __exit__(self, exc_type, *rest):
+        if exc_type is None:
+            new = self.getvalue()
+            old = open(self.path, newline="").read() if os.path.exists(self.path) else None
+            if new != old:
+                with open(self.path, "w", newline="") as f:
+                    f.write(new)
+        return super().__exit__(exc_type, *rest)
 
 
 def sym(addr, fmt):
@@ -38,7 +57,7 @@ def fname(loc):
 
 
 def find_overrides(srcdir):
-    pat = re.compile(r"^\s*void\s+f_(\d)_([0-9A-F]{4})\s*\(\s*void\s*\)\s*\{", re.M)
+    pat = re.compile(r"^(?:ENTRY|OBJECT)\(f_(\d+)_([0-9A-F]{4})\b", re.M)
     found = set()
     for p in glob.glob(os.path.join(srcdir, "*.c")):
         for m in pat.finditer(open(p).read()):
@@ -71,8 +90,8 @@ class Mem:
                 self.kind, self.ea = "ram", "(%s + %s) & 0x7FF" % (sym(op, "0x%04X"), r)
             elif op >= 0xC000 and last <= 0xFFFF:
                 self.kind, self.ea = "fixed", "0x%04X + %s" % (op - 0xC000, r)
-            elif op >= 0x8000 and last < 0xC000:
-                self.kind, self.ea = "banked", "0x%04X + %s" % (op - 0x8000, r)
+            elif region(op) == 0 and region(last) == 0:
+                self.kind, self.ea = "bank", "0x%04X + %s" % (op & 0x3FFF, r)
             else:
                 self.kind, self.ea = "generic", "(uint16_t)(0x%04X + %s)" % (op, r)
         elif m == "izx":
@@ -94,7 +113,7 @@ class Mem:
         if a >= 0xC000:
             return "fixed", "0x%04X" % (a - 0xC000)
         if a >= 0x8000:
-            return "banked", "0x%04X" % (a - 0x8000)
+            return "bank", "0x%04X" % (a & 0x3FFF)
         return "io", sym(a, "0x%04X")
 
     def read(self):
@@ -103,7 +122,7 @@ class Mem:
             return "ram[%s]" % self.ea
         if k == "fixed":
             return "FIXED_PTR[%s]" % self.ea
-        if k == "banked":
+        if k == "bank":
             return "bank_ptr[%s]" % self.ea
         if k == "io":
             return "io_read(%s)" % self.ea
@@ -117,13 +136,14 @@ class Mem:
             return "io_write(%s, %s);" % (self.ea, v)
         if k == "fixed":
             return "mapper_write(0x%04X + %s, %s);" % (0xC000, self.ea, v)
-        if k == "banked":
-            return "mapper_write(0x%04X + %s, %s);" % (0x8000, self.ea, v)
+        if k == "bank":
+            return "mapper_write(0x8000 + %s, %s);" % (self.ea, v)
         return "wr(%s, %s);" % (self.ea, v)
 
 
 class FuncGen:
-    def __init__(self, an, f, known):
+    def __init__(self, an, f, known, replaced=False):
+        self.replaced = replaced  # src/ has a C version
         self.an = an
         self.f = f
         self.bank = f.loc[0]
@@ -132,16 +152,16 @@ class FuncGen:
 
     def target_fn(self, t):
         """C name for a static jump/call target from this function, or None."""
-        if (t >= 0xC000) != (self.f.loc[1] >= 0xC000):
+        if region(t) != region(self.f.loc[1]):
             if t >= 0xC000:
                 loc = (FIXED, t)
                 return fname(loc) if loc in self.known else None
-            return None  # fixed -> banked: runtime bank decides
+            return None  # switchable bank, or RAM: decided at run time
         loc = (self.bank, t)
         return fname(loc) if loc in self.known else None
 
     def goto_or_jump(self, t):
-        same = (t >= 0xC000) == (self.f.loc[1] >= 0xC000)
+        same = region(t) == region(self.f.loc[1])
         if same and t in self.body and t != -1:
             return "goto L_%04X;" % t
         fn = self.target_fn(t)
@@ -169,7 +189,7 @@ class FuncGen:
         out = []
         name = an.names.get(f.loc)
         out.append("/* %s%s  [%s] */" % (fname(f.loc), " = " + name if name else "", an.entries[f.loc]))
-        out.append("void %s(void) {" % fname(f.loc))
+        out.append("%s%s(void) {" % ("static void orig_" if self.replaced else "void ", fname(f.loc)))
         out.append("    uint16_t ea; uint8_t m; (void)ea; (void)m;")
         if insns and insns[0][0] != f.loc[1]:
             out.append("    goto L_%04X;" % f.loc[1])
@@ -180,6 +200,9 @@ class FuncGen:
             prev_falls_to = None
             if a in labels:
                 out.append("L_%04X:" % a)
+            hook = an.cfg.get("hooks", {}).get("%d:%04X" % (self.bank, a))
+            if hook:
+                out.append("    %s();" % hook)
             if ins is None:
                 out.append("    bad_opcode(0x%04X); return;" % a)
                 continue
@@ -200,8 +223,8 @@ class FuncGen:
 
         def label(x):
             if ins.mode == "rel" or (ins.mn in ("JMP", "JSR") and ins.mode == "abs"):
-                same = (x >= 0xC000) == (self.f.loc[1] >= 0xC000)
-                loc = (self.bank if same and x < 0xC000 else FIXED, x) if x >= 0x8000 else None
+                same = region(x) == region(self.f.loc[1])
+                loc = (FIXED, x) if x >= 0xC000 else (self.bank, x) if same else None
                 if loc and loc in an.names:
                     return an.names[loc]
                 return None
@@ -283,10 +306,16 @@ class FuncGen:
             fn = self.target_fn(op)
             call = "%s()" % fn if fn else "dispatch(0x%04X)" % op
             callee = (FIXED if op >= 0xC000 else self.bank, op)
+            own = region(self.f.loc[1])
+            check = "" if own == 1 else " BANK_CHECK(%d, 0x%04X);" % (self.bank, nxt)
+            if callee in self.an.inline_args:
+                return "JSR_INLINE(0x%04X, 0x%04X, %s);%s" % (a + 3, nxt, call, check), True
+            if callee in self.an.inline_lists:
+                return "JSR_CALL(0x%04X, %s); JUMP_ADDR(0x%04X);" % (a + 3, call, nxt), False
             if callee in self.an.inline_table_fns:
                 # inline jump table follows; the callee never returns here
                 return "JSR_CALL(0x%04X, %s); JUMP_ADDR(0x%04X);" % (nxt, call, nxt), False
-            return "JSR_CALL(0x%04X, %s);" % (nxt, call), True
+            return "JSR_CALL(0x%04X, %s);%s" % (nxt, call, check), True
         if mn == "RTS":
             return "RTS();", False
         if mn == "RTI":
@@ -299,7 +328,7 @@ class FuncGen:
 def main():
     import argparse
     ap = argparse.ArgumentParser()
-    ap.add_argument("--rom", default=os.path.join(ROOT, "Mega Man (USA).nes"))
+    ap.add_argument("--rom", default=DEFAULT_ROM)
     ap.add_argument("--out", default=os.path.join(ROOT, "gen"))
     ap.add_argument("--src", default=os.path.join(ROOT, "src"))
     ap.add_argument("--no-coverage", action="store_true", help="ignore runtime coverage files")
@@ -316,47 +345,74 @@ def main():
     overrides = find_overrides(args.src)
     os.makedirs(args.out, exist_ok=True)
 
-    emit_prg_c(rom, os.path.join(args.out, "prg_data.c"))
-
     known = set(an.funcs)
-    with open(os.path.join(args.out, "symbols.h"), "w") as h:
+    with GenFile(os.path.join(args.out, "symbols.h")) as h:
         h.write("/* generated by tools/recomp.py from config/megaman.yaml */\n#pragma once\n")
         for name, (addr, size) in sorted(SYMS.defs.items(), key=lambda kv: kv[1]):
             h.write("#define %-16s 0x%04X%s\n" % (name, addr, "  /* %d bytes */" % size if size > 1 else ""))
-    with open(os.path.join(args.out, "funcs.h"), "w") as h:
+    with GenFile(os.path.join(args.out, "vars.h")) as h:
+        h.write("/* generated by tools/recomp.py from ram_names in config/megaman.yaml */\n#pragma once\n#include \"nes.h\"\n")
+        h.write("typedef uint16_t __attribute__((may_alias, aligned(1))) u16_t;\n\n")
+        for name, (addr, size) in sorted(SYMS.defs.items(), key=lambda kv: kv[1]):
+            if addr >= 0x2000:
+                continue
+            at = "ram[0x%03X]" % addr
+            text = at if size == 1 else "(*(u16_t *)&%s)" % at if size == 2 and name not in SYMS.arrays else "(&%s)" % at
+            h.write("#define %-20s %s%s\n" % (name, text, "  /* %d bytes */" % size if size > 2 else ""))
+    code_banks = list(range(CODE_FROM, FIXED + 1))
+    unknown = overrides - known
+    if unknown:
+        sys.exit("src/ replaces unknown functions: " + " ".join(fname(l) for l in sorted(unknown)))
+    skipped = sorted(l for l in known if l[0] not in code_banks)
+    if skipped:
+        print("warning: ignoring code in data banks:", *["%d:%04X" % l for l in skipped])
+        known -= set(skipped)
+    with GenFile(os.path.join(args.out, "funcs.h")) as h:
+        h.write("/* C functions called before an instruction, see `hooks` in the config */\n")
+        for fn in sorted(set(cfg.get("hooks", {}).values())):
+            h.write("void %s(void);\n" % fn)
         h.write("/* generated by tools/recomp.py */\n#pragma once\n")
         for loc in sorted(known):
             h.write("void %s(void);\n" % fname(loc))
 
-    for bank in range(8):
-        with open(os.path.join(args.out, "bank%d.c" % bank), "w") as out:
+    for bank in code_banks:
+        with GenFile(os.path.join(args.out, "bank%d.c" % bank)) as out:
             out.write("/* generated by tools/recomp.py from the user's ROM - do not commit */\n")
-            out.write('#include "nes.h"\n#include "funcs.h"\n#include "symbols.h"\n\n')
+            out.write('#include "nes.h"\n#include "decomp.h"\n#include "funcs.h"\n#include "symbols.h"\n\n')
             for loc in sorted(known):
                 if loc[0] != bank:
                     continue
                 if loc in overrides:
-                    out.write("/* %s: overridden in src/ */\n\n" % fname(loc))
+                    n = fname(loc)
+                    out.write(FuncGen(an, an.funcs[loc], known, True).gen())
+                    out.write("\nextern const entry_t %s_entry;\n" % n)
+                    out.write("void %s(void) { decompiled(&%s_entry, 0x%04X, orig_%s); }\n\n" % (n, n, loc[1], n))
                     continue
                 out.write(FuncGen(an, an.funcs[loc], known).gen())
                 out.write("\n\n")
 
-    with open(os.path.join(args.out, "dispatch.c"), "w") as d:
+    hooks = sorted(cfg.get("hooks", {}).items())
+    for loc, _ in hooks:
+        b, a = loc.split(":")
+        if not any(f.loc[0] == int(b) and int(a, 16) in f.body for f in an.funcs.values()):
+            sys.exit("hook %s is not at an instruction" % loc)
+    with GenFile(os.path.join(args.out, "dispatch.c")) as d:
         d.write("/* generated by tools/recomp.py */\n#include \"nes.h\"\n#include \"funcs.h\"\n\n")
-        d.write("typedef struct { uint16_t addr; fn_t fn; } entry_t;\n")
-        for bank in range(8):
+        d.write("typedef struct { uint16_t addr; fn_t fn; } code_t;\n")
+        for bank in range(FIXED + 1):
             locs = sorted(l for l in known if l[0] == bank)
-            d.write("static const entry_t tab%d[] = {\n" % bank)
+            d.write("static const code_t tab%d[] = {\n" % bank)
             for l in locs:
                 d.write("    {0x%04X, %s},\n" % (l[1], fname(l)))
             d.write("    {0, 0}\n};\n")
             d.write("#define N%d %d\n" % (bank, len(locs)))
-        d.write("static const entry_t *const tabs[8] = {tab0, tab1, tab2, tab3, tab4, tab5, tab6, tab7};\n")
-        d.write("static const int ntabs[8] = {N0, N1, N2, N3, N4, N5, N6, N7};\n")
+        d.write("static const code_t *const tabs[] = {%s};\n" % ", ".join("tab%d" % b for b in range(FIXED + 1)))
+        d.write("static const int ntabs[] = {%s};\n" % ", ".join("N%d" % b for b in range(FIXED + 1)))
         d.write("""
-fn_t lookup_fn(uint8_t bank, uint16_t addr) {
-    const entry_t *t = tabs[bank & 7];
-    int lo = 0, hi = ntabs[bank & 7] - 1;
+fn_t lookup_fn(int bank, uint16_t addr) {
+    if (bank < 0 || bank > FIXED_BANK) return 0;   /* code in RAM: interpreter */
+    const code_t *t = tabs[bank];
+    int lo = 0, hi = ntabs[bank] - 1;
     while (lo <= hi) {
         int mid = (lo + hi) / 2;
         if (t[mid].addr == addr) return t[mid].fn;
@@ -365,6 +421,11 @@ fn_t lookup_fn(uint8_t bank, uint16_t addr) {
     return 0;
 }
 """)
+        d.write("const hook_t hook_table[] = {\n")
+        for loc, fn in hooks:
+            b, a = loc.split(":")
+            d.write("    {%d, 0x%s, %s},\n" % (int(b), a, fn))
+        d.write("    {0, 0, 0}\n};\n")
     st = an.stats()
     print("recompiled %d functions (%d overridden), %d code bytes" %
           (len(known) - len(overrides & known), len(overrides & known), st["code_bytes_total"]))

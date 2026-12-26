@@ -11,8 +11,9 @@
 #include <string.h>
 #include "nes.h"
 #include "runtime.h"
+#include "wide.h"
 
-#define MAGIC "MMSTATE1"
+#define MAGIC "MMSTATE2"
 
 static size_t cpu_state(uint8_t *buf, int save, uint16_t *pc) {
     size_t o = 0;
@@ -28,7 +29,6 @@ static size_t cpu_state(uint8_t *buf, int save, uint16_t *pc) {
     STATE_FIELD(buf, o, save, fD);
     STATE_FIELD(buf, o, save, ram);
     STATE_FIELD(buf, o, save, cycles);
-    STATE_FIELD(buf, o, save, prg_bank);
     STATE_FIELD(buf, o, save, *pc);
     return o;
 }
@@ -39,7 +39,21 @@ static size_t all_state(uint8_t *buf, int save, uint16_t *pc) {
     o += cpu_state(buf ? buf + o : NULL, save, pc);
     o += ppu_state(buf ? buf + o : NULL, save);
     o += apu_state(buf ? buf + o : NULL, save);
+    o += mapper_state(buf ? buf + o : NULL, save);
     o += io_state(buf ? buf + o : NULL, save);
+    o += wide_state(buf ? buf + o : NULL, save);
+    return o;
+}
+
+/* for trial runs: no time passes, so picture and sound stay as they are */
+size_t trial_state(uint8_t *buf, int save) {
+    size_t o = 0;
+    uint16_t pc = 0;
+    o += cpu_state(buf, save, &pc);
+    o += ppu_regs_state(buf ? buf + o : NULL, save);
+    o += mapper_state(buf ? buf + o : NULL, save);
+    o += io_state(buf ? buf + o : NULL, save);
+    o += wide_trial_state(buf ? buf + o : NULL, save);
     return o;
 }
 
@@ -52,12 +66,17 @@ void state_capture(uint8_t *buf, uint16_t pc) {
     all_state(buf, 1, &pc);
 }
 
+void state_apply(const uint8_t *buf) {
+    uint16_t pc = 0;
+    all_state((uint8_t *)buf, 0, &pc);
+}
+
 void state_restore(const uint8_t *buf) {
     if (memcmp(buf, MAGIC, 8) != 0) fatal("not a save state");
     uint16_t pc = 0;
     all_state((uint8_t *)buf, 0, &pc);
-    bank_ptr = prg_rom + (prg_bank & 7) * 0x4000;
     next_event = 0;  /* run sync() before the first instruction (pending NMI etc.) */
+    boost_end = 0;
     top_resume = pc;
     longjmp(top_jmp, 1);
 }

@@ -44,6 +44,11 @@ def fmt_loc(loc):
     return "%d:%04X" % loc
 
 
+def region(addr):
+    """0: switchable, 1: fixed, None: not ROM."""
+    return (addr >> 14) & 1 if addr >= 0x8000 else None
+
+
 def region_bank(bank_ctx, addr):
     """Bank of a code address given the bank mapped at $8000 (None = unknown)."""
     if addr >= 0xC000:
@@ -142,6 +147,7 @@ class Analyzer:
         self.names = {parse_loc(k): v for k, v in self.cfg["names"].items()}
         # routines called as `JSR routine` followed by an inline table of code
         # pointers (they pop the return address and JMP through the table)
+        self.inline_args = self.inline_lists = {}       # (recomp.py knows more kinds of games)
         self.inline_table_fns = {parse_loc(x) for x in self.cfg.get("inline_table_routines") or []}
 
     # ---------- decoding ----------
@@ -205,7 +211,7 @@ class Analyzer:
         for jt in self.cfg["jump_tables"]:
             bank = jt["bank"]
             lo, hi = int(str(jt["lo"]), 16), int(str(jt["hi"]), 16)
-            stride = 2 if hi == lo + 1 else 1
+            stride = jt.get("stride") or (2 if hi == lo + 1 else 1)
             for i in range(jt["count"]):
                 t = self.byte(bank, lo + i * stride) | (self.byte(bank, hi + i * stride) << 8)
                 if jt.get("rts"):
