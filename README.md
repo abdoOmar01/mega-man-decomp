@@ -1,102 +1,95 @@
-# Mega Man (USA) — static recompilation to a native Windows executable
+# Mega Man Decompilation
 
-The 6502 code in `Mega Man (USA).nes` is disassembled, recompiled into C, and
-built with gcc into `megaman.exe`. A hand-written runtime stands in for the NES
-hardware (PPU, APU, joypad, UxROM mapper). Readable hand-decompiled C can
-replace generated functions one at a time (`src/`).
+An unofficial decompilation of the NES game *Mega Man* (USA) that runs as a native Windows program, on its way to true
+widescreen, a steady 60 frames per second and no flicker.
 
-The ROM is only read **at build time**. The executable embeds data derived from
-it, so the executable and `gen/` are for personal use; do not distribute them.
-Nothing in the source tree contains ROM bytes (see `.gitignore`).
+| | |
+|---|---|
+| ![Cut Man's stage](docs/screenshots/cut.png) | ![Ice Man's stage with palm trees of ice](docs/screenshots/ice.png) |
+| ![Bomb Man's stage](docs/screenshots/bomb.png) | ![Fire Man's stage above the lava](docs/screenshots/fire.png) |
+| ![Elec Man's tower](docs/screenshots/elec.png) | ![Guts Man's stage in the mountains](docs/screenshots/guts.png) |
+| ![Inside the first Wily stage](docs/screenshots/wily.png) | ![The second Wily stage](docs/screenshots/sky.png) |
 
-## Build (MSYS2 UCRT64 gcc, CMake, Ninja, SDL2, Python 3 + PyYAML)
+**You need your own copy of the ROM.** There is no ROM and no game data in this repository, and the game cannot be
+built without it. A finished exe contains data from your ROM, so please don't share it.
+
+> **State of the project:** the game is playable, and the wide picture is new and unfinished. Enemies still appear and
+> vanish at the edges of the old picture, which is now visible, and walls beside narrow rooms simply repeat. See
+> [State](#state). With `aspect = original` and `smooth = no` you get the picture and timing of the NES.
+
+## Building
+
+You need [MSYS2](https://www.msys2.org/) with these packages, in its UCRT64 shell:
 
 ```sh
-export PATH=/c/msys64/ucrt64/bin:$PATH   # gcc / cmake / ninja / pkg-config
-cmake -S . -B build/cmake -G Ninja -DCMAKE_C_COMPILER=gcc
-cmake --build build/cmake
-build/cmake/megaman.exe
+pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,SDL2,python,python-yaml}
 ```
 
-`-DROM=path/to/rom.nes` selects another ROM file (expected SHA-1
-`2f88381557339a14c20428455f6991c1eb902c99`). `-DWIN32_GUI=ON` builds without a
-console window. SDL2 is linked statically, so the exe has no DLL dependencies.
+Put the ROM into this folder as `Mega Man (USA).nes`, or name it with `-DROM=path/to/rom.nes`. Only this version works,
+because every address in the code belongs to it: SHA-1 `2f88381557339a14c20428455f6991c1eb902c99`.
 
-Controls: arrows, **X** = A (jump), **Z** = B (shoot), **Enter** = Start,
-**Right Shift / Backspace** = Select, **F5** = save state, **F7** = load
-state (`megaman.sav`), **Esc** = quit. XInput/SDL game
-controllers work too.
+```sh
+cmake -B build/release -G Ninja
+cmake --build build/release
+```
+
+The game is `build/release/megaman.exe`. It is a single file that needs nothing else.
+
+## Playing
+
+| | Keyboard | Gamepad |
+|---|---|---|
+| Move | Arrow keys | D-pad, left stick |
+| A (jump) | X | A |
+| B (shoot) | Z | B, X |
+| Start | Enter | Start |
+| Select | Right Shift, Backspace | Back |
+| Full screen | F11, Alt+Enter | |
+| Quick save, load | F5, F7 | |
+| Quit | Esc | |
+
+The first start writes `megaman.ini` next to the exe, with all settings explained: keys, picture shape, volume.
 
 ## How it works
 
-| Piece | What it does |
-|---|---|
-| `tools/rom.py` | iNES loader. Emits `gen/prg_data.c` (PRG ROM as a C array) |
-| `tools/m6502.py` | 6502 opcode table |
-| `tools/disasm.py` | Recursive-descent analysis: functions, bank tracking, jump tables. Writes `build/asm/bank*.asm` and `build/codemap.json` |
-| `tools/asm.py` | Reassembles the listings and checks they match the ROM byte for byte |
-| `tools/recomp.py` | Emits `gen/bank*.c` (one C function per 6502 function), `funcs.h`, `dispatch.c` |
-| `runtime/` | `cpu.c` (control flow, interpreter fallback), `ppu.c`, `apu.c`, `main.c` (SDL2, I/O, test hooks) |
-| `src/` | Hand-decompiled replacements, e.g. `src/input.c` = `read_controllers` ($D58D) |
-| `config/megaman.yaml` | Analysis hints: extra entries, jump tables, function names, RAM variable names (used in the listings and as `gen/symbols.h` in the generated C) |
-| `runtime/state.c` | Save states, taken at instruction boundaries. Verified exact: a reload reproduces the uninterrupted run frame for frame, even when loaded in interpreter mode |
-| `runtime/bot.c` | **Experimental, unfinished.** Input-search bot (`--bot`) meant to produce replays that reach bosses. Its progress score doesn't handle vertical stage sections yet |
+1. `tools/recomp.py` translates the 6502 machine code in the ROM into C (`gen/`, never committed).
+2. `runtime/` is the machine around it: processor state, picture, sound, input, quick save. Code that was never
+   translated still runs, in a small interpreter.
+3. `runtime/wide.c` draws the wide picture. It does not stretch or guess from the finished picture: it reads the map
+   from the ROM and collects every sprite before the game throws away what does not fit.
+4. `src/` is for readable C in place of translated functions. So far that is only the one that reads the gamepads.
 
-How execution works:
-- Registers, flags and RAM are globals, and every instruction keeps exact 6502 semantics and cycle counts.
-- A 6502 `JSR` is a C call. The real 6502 stack is maintained, and a "shadow stack" lets `RTS` tell a normal return from unwinding or an RTS-trick jump.
-- Jumps out of a function go through a trampoline, so the C stack depth always equals the number of live 6502 calls.
-- A stack reset (`TXS` that discards all frames) `longjmp`s back to the top level.
-- Calls into `$8000-$BFFF` from the fixed bank are dispatched on the bank mapped at runtime.
-- Any address with no compiled function runs in the built-in 6502 interpreter. Correctness therefore never depends on static analysis being complete, and every fallback is counted (`-v`).
+`config/megaman.yaml` holds names, entry points and the places where the wide picture steps into the game's code.
 
-Mega Man specifics found along the way:
-- Bank switching writes to the bus-conflict table at `$C000-$C007`.
-- `$42` holds the current bank, and the NMI restores it after running the sound engine (`4:9000`).
-- Stage data lives in bank `$31 mod 6`, so banks 0–3 contain no code.
-- Object AI dispatches through a 75-entry table at `5:AA3B`.
-- The sound engine uses "JSR + inline word table" dispatchers (`4:9562`), which are detected automatically.
+## How it is checked
 
-## Testing
+The console version is made with `cmake -B build/cmake -G Ninja -DWIN32_GUI=OFF` and `cmake --build build/cmake`.
 
 ```sh
-python tools/asm.py                  # disassembly reassembles to the exact ROM
-python tools/regress.py --diff       # replays vs. golden logs AND vs. the interpreter
-python tools/difftest.py --random 1 2 3 --frames 20000   # random-input differential runs
+python tools/asm.py                  # does the disassembly still build the same ROM?
+python tools/regress.py --diff       # 12 fixed cases against stored logs and the interpreter
+python tools/regress.py --verify     # ...every call of a C function against the original
 ```
 
-`--diff` runs every case twice: once as recompiled code and once with
-`--interp`, which executes the original ROM code in the reference
-interpreter. It requires identical per-frame RAM hashes and cycle counts. The
-golden logs also contain a framebuffer hash, so runtime/PPU changes are caught.
-`tests/cases.yaml` covers Cut Man's stage via a scripted replay, plus long
-random-input runs in every stage (six Robot Masters + Wily 1–4), forced via
-`--poke 31=<stage> --poke 6A=1C` (stage index, full health).
+`megaman.exe --room STAGE:ROOM` starts in any room (`tools/rooms.py` lists them), and `--wide-check` compares the middle
+of the wide picture with the original one.
 
-Useful runtime options (`megaman.exe --help`): `--interp`, `--headless`,
-`--frames N`, `--replay/--record FILE`, `--ramlog`, `--ramdump`, `--wav`,
-`--shot N FILE`, `--shots DIR K`, `--poke ADDR=VAL`, `--coverage FILE`, `-v`.
+## State
 
-## Decompiling further (Phase 3)
+| Part | State |
+|---|---|
+| Playable game | done; bosses and the ending are not covered by tests yet |
+| 60 FPS, no flicker | works, not yet tested in all rooms |
+| Rooms in widescreen | drawn; the middle agrees with the original in short runs of all 102 rooms |
+| Enemies up to the wide edges | to do |
+| Scenery beside narrow rooms | to do |
+| Readable C, editable maps and graphics | not planned yet |
 
-1. Pick a function from `build/asm/bank*.asm` or `gen/bank*.c`.
-2. Write `void f_<bank>_<ADDR>(void)` in `src/*.c` with the same observable
-   effects: RAM, registers/flags the callers use, and the cycle total. The
-   generator then skips its version.
-3. Run `python tools/regress.py --diff`. A wrong rewrite shows up as a
-   divergence at a specific frame. For example, swapping the pads in
-   `src/input.c` is caught at frame 122.
+The same runtime also drives the [MOTHER](https://github.com/abdoOmar01/maternal-decomp),
+[MetaFight](https://github.com/abdoOmar01/meta-fight-decomp) and
+[Kirby's Adventure](https://github.com/abdoOmar01/star-rod-decomp) decompilations.
 
-Next targets: the main loop, object AI handlers (`5:AA3B` table), physics,
-stage loading, the sound engine, and extracting level/graphics/music data into
-asset files.
+## Legal
 
-## Known gaps
-
-- The tests never reached boss fights or the ending. Random input stays near the
-  start of each stage. Static
-  analysis already finds 100% of the instructions any test executed (7,903) with
-  no runtime hints, and any code it missed would still run correctly through
-  the interpreter fallback.
-- PPU is scanline-based, which is enough for this game. The APU has no
-  DMC/frame IRQs (the game doesn't use them) and no CPU stall on DMC fetches.
+This is a fan project for study and for playing a game you own. It is not connected with Capcom.
+*Mega Man* and everything in it belong to their owners.
