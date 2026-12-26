@@ -55,7 +55,9 @@ long wide_frames, wide_late;    /* pictures of rooms; those for which the game w
 
 /* the original game has its sprite limits and its slowdown: leave everything as it is */
 static int improved(void) { return (smooth || wide_width > NES_W) && !suspended; }
-static int widened(void) { return wide_width > NES_W && !suspended; }
+
+/* as it was when the picture began */
+static struct { int camera, up_down, to, other, wet; } now;
 
 /* ---- the map ---- */
 #define SCREENS 0x30
@@ -132,6 +134,18 @@ static int block_at(int screen, int bx, int by) {
     return map_of[bx * 8 + by];
 }
 
+/* In the third Wily stage water shoots through a pipe. When its wave begins the game gives other
+ * colors to the part of the pipe that it has in its two name tables, in 32 steps. */
+#define WATER_STAGE 8
+#define WATER 0x2F                  /* the wave, as an enemy */
+#define WATER_FROM 0x1C
+#define WATER_TO 0x2D
+static int water(void) {            /* steps done */
+    for (int i = FIRST_ENEMY; i < SLOTS; i++)
+        if (ram[Y_OF + i] != FREE && ram[TYPE + i] == 0xFF && ram[ENEMY_TYPE + i] == WATER) return ram[0x640 + i];
+    return 0;
+}
+
 static int floor_div(int a, int b) { return a >= 0 ? a / b : -((b - 1 - a) / b); }
 
 /* Palette indexes of the lines y0 to y1 - 1. The row of the map that a line shows is row[y]. */
@@ -152,7 +166,9 @@ static void draw_map(uint8_t *out, int camera, int at, int y0, int y1, const int
             for (int q = 0; q < 4; q++) {           /* tiles from left to right */
                 int square = map.rom[b * 4 + (q >> 1) * 2 + half];
                 int tile = (square * 4 + (q & 1) * 2 + (r >> 3 & 1)) & 255;
-                int palette = map.rom[0x300 + b] >> (half * 4 + (q >> 1) * 2) & 3;
+                int palette = map.rom[0x300 + b] >> (half * 4 + (q >> 1) * 2) & 3, by = r >> 5, screen = col >> 3;
+                if (ram[STAGE] == WATER_STAGE && screen >= WATER_FROM && screen <= WATER_TO && (by == 3 || by == 4) && (palette == 1 || palette == 2))
+                    palette = now.wet == 32 || (screen - WATER_FROM) * 16 + (col & 7) * 2 + (by == 3) < now.wet ? 2 : 1;
                 const uint8_t *t = chr_ram + ((f->line_ctrl[y] & 0x10) << 8 | tile << 4 | (r & 7));
                 for (int i = 0; i < 8; i++) {
                     int x = x0 + q * 8 + i, p = (t[0] >> (7 - i) & 1) | (t[8] >> (7 - i) & 1) << 1;
@@ -173,6 +189,8 @@ typedef struct {
     uint8_t tile, attr, object;
     uint8_t fixed;                  /* the energy bars and the score do not move with the room */
     int16_t entry;                  /* where it is in the game's list, or -1 */
+    const uint8_t *chr;             /* graphics of its own, or 0 */
+    int16_t from, to;               /* it is seen only between these */
 } sprite_t;
 #define MAX_SPRITES 512
 #define NO_OBJECT 32
@@ -195,6 +213,121 @@ static int full_x(int slot) {
     return near + (int8_t)(ram[SCREEN_OF + slot] - ram[CAMERA_SCREEN] - (ram[X_OF + slot] < ram[CAMERA_X])) * SCREEN;
 }
 
+/* ---- enemies up to the edges of the wide picture ---- */
+/* The game makes enemies, removes them and lets things hit each other as far as the original
+ * picture reaches. These hooks put the wide one in its place, inside the room. The flags they
+ * set are those of the comparison just before a branch of the game. */
+#define STAGES 10
+long wide_refused;                  /* enemies that had to wait because there were 16 already */
+
+static int widened(void) { return wide_width > NES_W && !suspended && ram[STAGE] < STAGES; }
+
+typedef struct { int left, right, first, end; } view_t;     /* the picture and the room, in pixels of the stage */
+static int camera_now(void) { return ram[CAMERA_SCREEN] * SCREEN + ram[CAMERA_X]; }
+static view_t view(void) {
+    load_map();
+    int camera = camera_now(), room = room_of(camera >> 8), left = camera - place(camera);
+    return (view_t){left, left + wide_width, map.room[room].first * SCREEN, (map.room[room].last + 1) * SCREEN};
+}
+static int least(int a, int b) { return a < b ? a : b; }
+static int most(int a, int b) { return a > b ? a : b; }
+/* An enemy begins a little outside the picture and is removed further out, so that it does not do both in turn. */
+static int begin_left(void) { view_t v = view(); return most(v.left - 16, v.first); }
+static int begin_right(void) { view_t v = view(); return least(v.right + 16, v.end - 1); }
+
+static int entry_place(void) { uint16_t a = rd16zp(6) + rY; return rd(a) << 8 | rd(a + 1); }   /* in the list of enemies */
+static void set_edge(int x) { ram[4] = x; ram[5] = x >> 8; }
+static void branch_less(int less) { fC = !less; fZ = 0; }
+
+static int refused;                 /* no room for the last one: it stays the next */
+void hook_enemies_right(void) { refused = 0; }
+void hook_enemies_left(void) { refused = 0; }
+void hook_right_edge(void) {
+    if (!widened()) return;
+    int water = ram[STAGE] == WATER_STAGE && rd(rd16zp(6) + rY + 3) == WATER;    /* begins when it always did */
+    set_edge(refused ? 0 : water ? camera_now() + SCREEN - 1 : begin_right());
+}
+void hook_right_edge_back(void) { if (widened()) set_edge(begin_right()); }
+void hook_left_passed(void) { if (widened()) branch_less(entry_place() <= begin_left()); }
+void hook_left_edge(void) { if (widened()) branch_less(refused || entry_place() < begin_left()); }
+void hook_enemy_begins(void) { if (widened()) ram[5] = entry_place() >> 8; }
+void hook_no_slot(void) { if (widened() && fC) { refused = 1; wide_refused++; } }
+void hook_right_next(void) { if (widened() && refused) ram[0x8C]--; }
+void hook_left_next(void) { if (widened() && refused) ram[0x8B]++; }
+
+/* one of a row of flying enemies, placed in the picture: $00 and $05 */
+void hook_flying_begins(void) {
+    if (!widened()) return;
+    view_t v = view();
+    int x = ram[5] << 8 | ram[0], from = x - camera_now();
+    if (from <= 0x10) x = most(v.left, v.first) + from;
+    else if (from >= 0xE0) x = least(v.right, v.end) - (SCREEN - from);
+    ram[0] = x;
+    ram[5] = x >> 8;
+}
+void hook_from_right_edge(void) {
+    if (!widened()) return;
+    view_t v = view();
+    int x = least(v.right, v.end) - 8;
+    ram[X_OF + rX] = x;
+    ram[SCREEN_OF + rX] = x >> 8;
+}
+
+static int inside(int slot, int margin) {
+    view_t v = view();
+    int x = ram[SCREEN_OF + slot] << 8 | ram[X_OF + slot];
+    return x >= most(v.left - margin, v.first) && x < least(v.right + margin, v.end);
+}
+void hook_still_seen(void) { if (widened() && rX >= 2) fZ = inside(rX, rX < FIRST_ENEMY ? 0 : 32); }
+void hook_hidden_outside(void) {
+    if (!widened()) return;
+    view_t v = view();
+    int x = ram[SCREEN_OF + rX] << 8 | ram[X_OF + rX];
+    rA = x >= most(v.left - 16, v.first + 0x10) && x < least(v.right + 16, v.end - 8) ? 0 : 0x20;
+}
+
+/* What hits what is calculated from the camera in 8 bits. $00 and $01 = left and right side of the
+ * one, $0E = half the width of the other. */
+static int box_of, hit;
+void hook_player_box(void) { if (!suspended) box_of = 0; }
+void hook_shot_box(void) { if (!suspended) box_of = ram[OBJECT]; }
+void hook_hit(void) {
+    hit = 0;
+    if (!widened() || rX < 2) return;
+    int own = full_x(box_of), left = own + (int8_t)(ram[0] - (uint8_t)own), right = left + (uint8_t)(ram[1] - ram[0]);
+    int other = full_x(rX);
+    hit = other - ram[0x0E] <= right && other + ram[0x0E] >= left;
+    fZ = hit;
+}
+void hook_hit_left(void) { if (hit && !suspended) fC = 1; }
+void hook_hit_right(void) { if (hit && !suspended) { fZ = 1; hit = 0; } }
+
+/* removed blocks left of the camera are needed too */
+void hook_first_change(void) { if (widened()) fC = rA >= most(view().left, 0) >> 8; }
+
+/* Some rooms change the graphics of the enemies on the way. In the wide picture there may still be
+ * some of the old ones: they keep what they had. */
+static uint8_t own_chr[SLOTS - FIRST_ENEMY][0x1000], has_own[SLOTS - FIRST_ENEMY];
+void hook_new_graphics(void) {
+    if (!widened()) return;
+    for (int i = 0; i < SLOTS - FIRST_ENEMY; i++)
+        if (ram[Y_OF + FIRST_ENEMY + i] != FREE && !has_own[i]) {
+            memcpy(own_chr[i], chr_ram, sizeof own_chr[i]);
+            has_own[i] = 1;
+        }
+    /* the game takes 16 frames for it, but the first new one may come sooner */
+    int from = FIXED_PTR[0x6B1 + ram[1]];
+    memcpy(chr_ram + (FIXED_PTR[0x6B0 + ram[1]] << 8), prg_rom + (from & 3) * 0x4000 + (from >> 2 << 8), 256);
+    ram[0x92] = 0;
+}
+void hook_new_object(void) {
+    if (suspended || rX < FIRST_ENEMY || rX >= SLOTS) return;
+    int from = ram[OBJECT] - FIRST_ENEMY, to = rX - FIRST_ENEMY;    /* a shot looks like the one that fires it */
+    has_own[to] = from >= 0 && from < SLOTS - FIRST_ENEMY && from != to && has_own[from];
+    if (has_own[to]) memcpy(own_chr[to], own_chr[from], sizeof own_chr[to]);
+}
+void hook_room_cleared(void) { if (!suspended) memset(has_own, 0, sizeof has_own); }
+
 /* An object is about to be drawn: its frame is at $00, the places of the parts at $02. */
 void hook_object_drawn(void) {
     if (suspended) return;
@@ -204,21 +337,32 @@ void hook_object_drawn(void) {
         for (int i = 0; i < making.count; i++) making.s[i].entry = -1;
     }
     if (slot == 0 && (ram[BLINKING] & 2)) return;
-    int entry = ram[SPRITES], object_x = full_x(slot), object_y = ram[DRAW_Y];
+    int entry = ram[SPRITES], object_x = full_x(slot), object_y = ram[DRAW_Y], from = -WIDE_MAX, to = WIDE_MAX * 2;
+    if (widened() && slot >= 2 && !moving_up_down) {        /* where the room ends the original picture does, too */
+        view_t v = view();
+        from = most(v.first - camera_now(), from);
+        to = least(v.end - camera_now(), to);
+    }
+    const uint8_t *own = slot >= FIRST_ENEMY && has_own[slot - FIRST_ENEMY] ? own_chr[slot - FIRST_ENEMY] : 0;
+    int lowest = -1;                    /* what is all above the picture stays hidden */
+    for (int i = 0; i < count; i++) {
+        int y = object_y + (int8_t)rd(0x833A + rd(rd16zp(2) + i));
+        if (y < 0xF0 && y > lowest) lowest = y;
+    }
     for (int i = 0; i < count; i++) {
         int n = rd(rd16zp(2) + i), dy = (int8_t)rd(0x833A + n), dx = (int8_t)rd((ram[TURNED] ? 0x853A : 0x843A) + n);
         int x = object_x + dx, y = object_y + dy;
-        if (y >= 0xF8 || (y < 0 && object_y >= 0x40)) continue;
+        if (y >= 0xF8 || (y < 0 && (object_y >= 0x40 || lowest < 0))) continue;
         int kept = y >= 0 && (uint8_t)object_x + dx >= 0 && (uint8_t)object_x + dx < 256;
         add_sprite((sprite_t){x, y, rd(rd16zp(0) + 2 + i * 2), (rd(rd16zp(0) + 3 + i * 2) ^ ram[TURNED]) | ram[BEHIND], slot, IN_ROOM,
-                              kept ? entry + 4 : -1});
+                              kept ? entry + 4 : -1, own, from, to});
         if (kept) entry += 4;
     }
 }
 
 /* a digit of the score or a part of an energy bar */
 void hook_gauge(void) {
-    if (!suspended) add_sprite((sprite_t){ram[0x0C], ram[0x0E], ram[0x0F], ram[0x12], NO_OBJECT, ram[0x0C] < 0x60 ? AT_LEFT_EDGE : IN_MIDDLE, rY + 4});
+    if (!suspended) add_sprite((sprite_t){ram[0x0C], ram[0x0E], ram[0x0F], ram[0x12], NO_OBJECT, ram[0x0C] < 0x60 ? AT_LEFT_EDGE : IN_MIDDLE, rY + 4, 0, -WIDE_MAX, WIDE_MAX * 2});
 }
 
 static int ready;                   /* the word is shown before a stage begins */
@@ -233,7 +377,7 @@ void wide_oam_dma(uint8_t page) {
     shown.count = 0;
     for (int i = 0; i < 64; i++) {
         const uint8_t *o = now + i * 4;
-        if (memcmp(o, made + i * 4, 4) && o[0] < 0xEF) shown.s[shown.count++] = (sprite_t){o[3], o[0], o[1], o[2], NO_OBJECT, ready ? IN_MIDDLE : IN_ROOM, 0};
+        if (memcmp(o, made + i * 4, 4) && o[0] < 0xEF) shown.s[shown.count++] = (sprite_t){o[3], o[0], o[1], o[2], NO_OBJECT, ready ? IN_MIDDLE : IN_ROOM, 0, 0, -WIDE_MAX, WIDE_MAX * 2};
     }
     for (int i = 0; i < making.count; i++) {
         int e = making.s[i].entry;
@@ -253,12 +397,12 @@ static void draw_sprite(const sprite_t *s, const uint8_t *bg, uint8_t *taken, in
     for (int row = 0; row < 8; row++) {
         int y = s->y + 1 + row;
         if (y < 0 || y >= NES_H || !(f->line_mask[y] & 0x10)) continue;
-        const uint8_t *t = chr_ram + ((f->line_ctrl[y] & 8) << 9 | s->tile << 4 | ((s->attr & 0x80) ? 7 - row : row));
+        const uint8_t *t = (s->chr ? s->chr : chr_ram + ((f->line_ctrl[y] & 8) << 9)) + ( s->tile << 4 | ((s->attr & 0x80) ? 7 - row : row));
         if (!(t[0] | t[8])) continue;
         for (int b = 0; b < 8; b++) {
             int x = left + b, bit = (s->attr & 0x40) ? b : 7 - b, p = (t[0] >> bit & 1) | (t[8] >> bit & 1) << 1;
             size_t to = (size_t)y * wide_width + x;
-            if (!p || x < 0 || x >= wide_width || taken[to]) continue;
+            if (!p || x < 0 || x >= wide_width || s->x + b < s->from || s->x + b >= s->to || taken[to]) continue;
             taken[to] = 1;
             if ((s->attr & 0x20) && bg[to]) continue;
             wide_fb[to] = colors[y][16 + (s->attr & 3) * 4 + p];
@@ -303,8 +447,6 @@ static void log_sprites(int at) {
 }
 
 /* ---- the picture ---- */
-/* as it was when the picture began */
-static struct { int camera, up_down, to, other; } now;
 static int done;
 
 /* in the interrupt, when the game was ready */
@@ -316,6 +458,7 @@ void hook_frame(void) {
     now.up_down = moving_up_down;
     now.to = ram[SCREEN_OF];
     now.other = ram[OTHER_CAMERA];
+    now.wet = ram[STAGE] == WATER_STAGE ? water() : 0;
 }
 void hook_up_down(void) { if (!suspended) moving_up_down = ram[0x26]; }
 void hook_up_down_done(void) { if (!suspended) moving_up_down = 0; }
@@ -425,7 +568,8 @@ void wide_compose(int check) {
         if (lit && wide_width > NES_W) extend_tiles(bg, at);
     }
     if (wide_width == NES_W) at = 0;
-    if (!wide_in_room || !now.up_down || wide_width == NES_W)
+    /* (if they agree ours is taken: the original one sometimes has a wrong line at the top, where a TV did not show it) */
+    if (!wide_in_room || (!now.up_down && match < 100) || wide_width == NES_W)
         for (int y = 0; y < NES_H; y++) memcpy(bg + y * wide_width + at, f->bg + y * NES_W, NES_W);
     for (int y = 0; y < NES_H; y++)
         for (int x = 0; x < wide_width; x++) wide_fb[y * wide_width + x] = colors[y][bg[y * wide_width + x]];
@@ -440,6 +584,7 @@ size_t wide_state(uint8_t *buf, int save) {
         making.count = shown.count = 0;
         memset(made, 0xFF, sizeof made);
         wide_in_room = map.stage = moving_up_down = ready = 0;
+        memset(has_own, 0, sizeof has_own);
     }
     return 0;
 }

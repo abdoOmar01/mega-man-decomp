@@ -295,7 +295,7 @@ static uint32_t hash_words(const uint32_t *p, size_t n) {
 void runtime_shutdown(void) {
     if (verbose) {
         runtime_stats();
-        fprintf(stderr, "rooms: %ld frames, %ld late", wide_frames, wide_late);
+        fprintf(stderr, "rooms: %ld frames, %ld late, %ld times too many enemies", wide_frames, wide_late, wide_refused);
         if (opt_wide_check) fprintf(stderr, ", %ld of %ld differ from the original picture", wide_mismatched, wide_checked);
         fputc('\n', stderr);
     }
@@ -493,7 +493,17 @@ void hook_start_stage(void) { if (opt_stage >= 0) ram[STAGE] = opt_stage; }
 void hook_start_screen(void) { if (opt_stage >= 0) rA = room_screen; }
 void hook_start_entry(void) { if (opt_stage >= 0) rA = room_entry - 1; }
 void hook_start_room(void) { if (opt_stage >= 0) rA = opt_room; }
-void hook_start_enemies(void) { if (opt_stage >= 0) rA = 0x41; }     /* as if it was entered from the left */
+void hook_start_enemies(void) {     /* as if it was entered from the left */
+    if (opt_stage < 0) return;
+    rA = 0x41;
+    const uint8_t *bank = prg_rom + opt_stage % 6 * 0x4000, *set = bank + 0xD80 + bank[0xD40 + room_screen];
+    for (int i = 0; i < 5; i++) memcpy(chr_ram + 0x800 + i * 256, prg_rom + (set[i] & 3) * 0x4000 + (set[i] >> 2 << 8), 256);
+    for (int i = 0; i < 6; i++) ram[0x3E9 + i + i / 3] = set[5 + i];    /* the colors of enemies */
+    ram[0x39] = ram[0x3B] = 3;
+    ram[0x38] = ram[0x3A] = 0xE0;
+    ram[0x34] = 0x18;
+    ram[0x37] = 1;
+}
 
 static void apply_pokes(long now) {
     for (int i = 0; i < npokes; i++)

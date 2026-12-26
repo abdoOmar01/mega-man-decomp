@@ -100,3 +100,29 @@ hooks:
   "5:A0CB": hook_up_down_done
   "5:913B": hook_ready                 # READY is shown
   "5:9146": hook_go
+  # enemies up to the edges of the wide picture
+  "7:D8CC": hook_enemies_right         # new ones when the picture moves to the right
+  "7:D8D3": hook_right_edge
+  "7:D8E5": hook_enemy_begins
+  "7:D8F8": hook_right_next
+  "7:D908": hook_left_passed
+  "7:D921": hook_enemies_left          # ...to the left
+  "7:D936": hook_left_edge
+  "7:D942": hook_enemy_begins
+  "7:D955": hook_left_next
+  "7:D967": hook_right_edge_back
+  "7:D9B5": hook_new_graphics
+  "7:D9DA": hook_no_slot
+  "7:DB49": hook_flying_begins
+  "5:ADF4": hook_from_right_edge
+  "7:C584": hook_new_object
+  "5:A105": hook_room_cleared
+  "5:9951": hook_still_seen            # who is removed
+  "5:BE81": hook_still_seen
+  "5:B965": hook_hidden_outside
+  "5:A18B": hook_player_box            # what hits what
+  "7:C8B2": hook_shot_box
+  "7:CA11": hook_hit
+  "7:CA18": hook_hit_left
+  "7:CA1C": hook_hit_right
+  "7:CD7C": hook_first_change          # removed blocks
