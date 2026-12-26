@@ -1,7 +1,7 @@
 # Mega Man Decompilation
 
-An unofficial decompilation of the NES game *Mega Man* (USA) that runs as a native Windows program, on its way to true
-widescreen, a steady 60 frames per second and no flicker.
+An unofficial decompilation of the NES game *Mega Man* (USA) that runs as a native Windows program, in true
+widescreen, at a steady 60 frames per second and without flicker.
 
 | | |
 |---|---|
@@ -9,20 +9,21 @@ widescreen, a steady 60 frames per second and no flicker.
 | ![Bomb Man's stage](docs/screenshots/bomb.png) | ![Fire Man's stage above the lava](docs/screenshots/fire.png) |
 | ![Elec Man's tower](docs/screenshots/elec.png) | ![Guts Man's stage in the mountains](docs/screenshots/guts.png) |
 | ![Inside the first Wily stage](docs/screenshots/wily.png) | ![The second Wily stage](docs/screenshots/sky.png) |
+| ![The Yellow Devil](docs/screenshots/devil.png) | ![Wily's last machine](docs/screenshots/machine.png) |
 
 **You need your own copy of the ROM.** There is no ROM and no game data in this repository, and the game cannot be
 built without it. A finished exe contains data from your ROM, so please don't share it.
 
-> **State of the project:** the game is playable, and the wide picture is new and unfinished. Enemies still appear and
-> vanish at the edges of the old picture, which is now visible, and walls beside narrow rooms simply repeat. See
-> [State](#state). With `aspect = original` and `smooth = no` you get the picture and timing of the NES.
+> **State of the project:** the game is playable from the title to the last boss in widescreen. It was checked with
+> automatic play, not yet by a person from beginning to end. See [State](#state). With `aspect = original` and
+> `smooth = no` you get the picture and timing of the NES.
 
 ## Building
 
 You need [MSYS2](https://www.msys2.org/) with these packages, in its UCRT64 shell:
 
 ```sh
-pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,SDL2,python,python-yaml}
+pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,SDL2,python,python-yaml,python-numpy}
 ```
 
 Put the ROM into this folder, under any name that ends in `.nes`. Only this version works,
@@ -57,7 +58,9 @@ The first start writes `megaman.ini` next to the exe, with all settings explaine
    translated still runs, in a small interpreter.
 3. `runtime/wide.c` draws the wide picture. It does not stretch or guess from the finished picture: it reads the map
    from the ROM and collects every sprite before the game throws away what does not fit.
-4. `src/` is for readable C in place of translated functions. So far that is only the one that reads the gamepads.
+4. `tools/scenery.py` fills the space beside rooms that are only one NES screen wide, which most are. It picks columns
+   of the same stage that fit next to the room; `config/scenery.yaml` changes single rooms.
+5. `src/` is for readable C in place of translated functions. So far that is only the one that reads the gamepads.
 
 `config/megaman.yaml` holds names, entry points and the places where the wide picture steps into the game's code.
 
@@ -69,6 +72,10 @@ The console version is made with `cmake -B build/cmake -G Ninja -DWIN32_GUI=OFF`
 python tools/asm.py                  # does the disassembly still build the same ROM?
 python tools/regress.py --diff       # 12 fixed cases against stored logs and the interpreter
 python tools/regress.py --verify     # ...every call of a C function against the original
+python tools/explore.py --diff       # random play from all 209 screens, against the interpreter
+python tools/explore.py --wide 426   # ...in widescreen: crashes, late frames, differences from the NES picture
+python tools/flicker.py              # does an object vanish for a moment?
+python tools/appear.py               # does an enemy appear in the middle of the picture?
 ```
 
 `megaman.exe --room STAGE:ROOM` starts in any room (`tools/rooms.py` lists them), and `--wide-check` compares the middle
@@ -78,12 +85,17 @@ of the wide picture with the original one.
 
 | Part | State |
 |---|---|
-| Playable game | done; bosses and the ending are not covered by tests yet |
-| 60 FPS, no flicker | works, not yet tested in all rooms |
-| Rooms in widescreen | drawn; the middle agrees with the original in short runs of all 102 rooms |
-| Enemies up to the wide edges | to do |
-| Scenery beside narrow rooms | to do |
+| Playable game | done; the ending is not covered by tests |
+| 60 FPS, no flicker | done; no late frame and no lost object in random play from all screens |
+| Rooms, enemies and bosses in widescreen | done, up to 640 pixels (8:3) |
+| Scenery beside narrow rooms | done, chosen by a program and looked over once |
 | Readable C, editable maps and graphics | not planned yet |
+
+What differs from the NES in widescreen:
+
+- Enemies wake up earlier, because more of the room is visible, and shots fly to the edge of the wide picture.
+- With very wide pictures there can be more than 16 enemies; the last ones then come a little later.
+- In the last fight the grid beside the room takes on the colors of Wily's machine.
 
 The same runtime also drives the [MOTHER](https://github.com/abdoOmar01/maternal-decomp),
 [MetaFight](https://github.com/abdoOmar01/meta-fight-decomp) and

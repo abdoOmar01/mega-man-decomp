@@ -31,7 +31,8 @@ CHOSEN = 424                    # frame of the save state, in the choice of the 
 BEGIN = 1080                    # frame when the player can move
 JOBS = max(1, (os.cpu_count() or 2) - 2)
 LIMIT = 40                      # seconds for one run; longer = the game hangs
-MENU = re.compile(r"room, (128|144|160|176|192|208),(48|64|80|96|112|128|144|160)$")        # the last wrong part of the picture
+MENU = re.compile(r"room, (128|144|160|176|192|208),(48|64|80|96|112|128|144|160|176)$")        # the last wrong part of the picture
+LANDED = 1046                   # frame after the beam that brings him, and before he can die where it ends
 EXITS = {4: 1, 1: 2, 2: 3}      # b5-7 of the room -> direction in $26
 ROM = Rom()
 
@@ -83,8 +84,8 @@ def start(spot, rng, frames, base, leave=None):
     def poke(address, value, begin=BEGIN, end=BEGIN):
         cmd.extend(["--poke", "%X=%X@%d-%d" % (address, value, begin, end)])
     x, y = rng.choice(rooms.standing(ROM, spot.stage, spot.screen) or [(128, 128)])
-    poke(0x480, x)
-    poke(0x600, y)
+    poke(0x480, x, LANDED)                      # at once: many rooms have nothing to stand on where he lands
+    poke(0x600, y, LANDED)
     poke(0x5F, rng.choice([0, 0, 1, 2, 3, 4, 5, 6, 7]))
     for weapon in range(0x6B, 0x72):
         poke(weapon, 0x1C)

@@ -120,7 +120,7 @@ def main(args):
         table[stage % 6, room, side] = columns
     with open(args[0], "w", newline="\n") as f:
         f.write("/* made by tools/scenery.py: bank, room, side -> columns of blocks beside it, from the room outwards */\n#include <stdint.h>\n")
-        f.write("const uint8_t scenery[%d][%d][2][%d][8] = {%s};\n" % (6, ROOMS, COLUMNS, ",".join(map(str, table.ravel()))))
+        f.write("const uint8_t scenery[%d][%d][2][%d][8] = %s;\n" % (6, ROOMS, COLUMNS, str(table.tolist()).replace("[", "{").replace("]", "}").replace(" ", "")))
 
 
 if __name__ == "__main__":

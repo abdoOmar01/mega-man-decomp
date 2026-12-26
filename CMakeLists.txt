@@ -56,6 +56,21 @@ target_compile_options(megaman PRIVATE "$<$<COMPILE_LANGUAGE:C>:-Wall;-Wno-unuse
 # generated code has very large functions; -O1 keeps compile time sane
 set_source_files_properties(${GEN_SOURCES} ${ROM_DATA} PROPERTIES COMPILE_OPTIONS "-O1")
 
+# Mega Man as the icon
+if(WIN32)
+  enable_language(RC)
+  set(ICON "${CMAKE_BINARY_DIR}/megaman.ico")
+  add_custom_command(
+    OUTPUT ${ICON}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/icon.py ${ICON} ${ROM}
+    DEPENDS ${CMAKE_SOURCE_DIR}/tools/icon.py ${CMAKE_SOURCE_DIR}/tools/rom.py ${CMAKE_SOURCE_DIR}/runtime/ppu.c ${ROM}
+    COMMENT "Drawing the icon"
+    VERBATIM)
+  target_sources(megaman PRIVATE runtime/megaman.rc)
+  target_include_directories(megaman PRIVATE ${CMAKE_BINARY_DIR})
+  set_source_files_properties(runtime/megaman.rc PROPERTIES OBJECT_DEPENDS ${ICON})
+endif()
+
 option(STATIC_SDL "Link SDL2 statically" ON)
 if(STATIC_SDL)
   string(REPLACE "-mwindows" "" SDL_LIBS "${SDL2_STATIC_LDFLAGS}")

@@ -153,6 +153,17 @@ static int water(void) {            /* steps done, or -1: all as in the map */
 static int floor_div(int a, int b) { return a >= 0 ? a / b : -((b - 1 - a) / b); }
 
 /* Palette indexes of the lines y0 to y1 - 1. The row of the map that a line shows is row[y]. */
+/* Wily's last machine is loaded over the tiles of the wall beside its room, which only the wide picture
+ * still shows. They are taken from the ROM instead. */
+#define LAST_STAGE 9
+#define LAST_SCREEN 35
+static const uint8_t *last_wall(int tile) {
+    static const uint8_t from[16][2] = {{0, 0xB0}, {0, 0xB1}, {3, 0x90}, {3, 0x91}, {3, 0x92}, {3, 0x93}, {0, 0xB6}, {0, 0xB7},
+                                        {3, 0x98}, {3, 0x99}, {3, 0x9A}, {3, 0x9B}, {3, 0x9C}, {3, 0x9D}, {3, 0x9E}, {3, 0x9F}};
+    const uint8_t *page = from[tile >> 4];
+    return prg_rom + page[0] * 0x4000 + ((page[1] - 0x80) << 8) + ((tile & 15) << 4);
+}
+
 static void draw_map(uint8_t *out, int camera, int at, int y0, int y1, const int *row) {
     const ppu_frame_t *f = ppu_frame();
     int left, right;
@@ -176,7 +187,8 @@ static void draw_map(uint8_t *out, int camera, int at, int y0, int y1, const int
                 int palette = map.rom[0x300 + b] >> (half * 4 + (q >> 1) * 2) & 3, by = r >> 5, screen = col >> 3;
                 if (now.wet >= 0 && ram[STAGE] == WATER_STAGE && screen >= WATER_FROM && screen <= WATER_TO && (by == 3 || by == 4) && (palette == 1 || palette == 2))
                     palette = now.wet == 32 || (screen - WATER_FROM) * 16 + (col & 7) * 2 + (by == 3) < now.wet ? 2 : 1;
-                const uint8_t *t = chr_ram + ((f->line_ctrl[y] & 0x10) << 8 | tile << 4 | (r & 7));
+                const uint8_t *t = ram[STAGE] == LAST_STAGE && camera >> 8 == LAST_SCREEN && screen < LAST_SCREEN ? last_wall(tile) + (r & 7)
+                                 : chr_ram + ((f->line_ctrl[y] & 0x10) << 8 | tile << 4 | (r & 7));
                 for (int i = 0; i < 8; i++) {
                     int x = x0 + q * 8 + i, p = (t[0] >> (7 - i) & 1) | (t[8] >> (7 - i) & 1) << 1;
                     if (x >= 0 && x < wide_width) line[x] = p ? palette << 2 | p : 0;
