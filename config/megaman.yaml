@@ -1,0 +1,83 @@
+# Hints for the Mega Man (USA) disassembler / recompiler.
+# Addresses are hex strings. Banked addresses ($8000-$BFFF) need a bank number.
+# Bank 7 is fixed at $C000-$FFFF.
+
+rom_sha1: 2f88381557339a14c20428455f6991c1eb902c99
+
+# Extra function entry points that static analysis cannot find
+# (computed jumps, RTS tricks). Format: "bank:addr".
+entries: []
+
+# Runtime coverage files (written by `megaman --interp --coverage FILE`)
+# merged into the analysis. Paths are relative to the project root.
+coverage:
+  - tests/coverage.txt
+
+# Jump tables the pattern matcher misses.
+#   lo/hi: table addresses (hi = lo+1 for interleaved word tables)
+#   count: number of entries, bank: bank context of the table and targets
+#   rts: true if entries are target-1 (pushed and taken by RTS)
+jump_tables: []
+
+# Routines called as `JSR routine` + inline word table of code pointers
+# (detected automatically; list extra ones here as "bank:addr").
+inline_table_routines: []
+
+# Known names. "bank:addr": name
+names:
+  "7:C008": reset
+  "7:D4A8": nmi
+  "7:C3B3": bank_switch_5
+  "7:C3BF": bank_switch_6
+  "7:C01B": wait_frame
+  "7:C39C": bank_switch_stage
+  "7:D495": ppu_disable
+  "7:D58D": read_controllers
+  "7:D5AF": ppu_upload_buffer
+  "4:9000": sound_update
+  "5:9000": reset_main
+
+# RAM variables ($0000-$07FF). Value: NAME or [NAME, size in bytes].
+# Sources: Data Crystal "Mega Man (NES)/RAM map" + own analysis (marked *).
+ram_names:
+  "0014": JOY1_HELD
+  "0015": JOY2_HELD
+  "0016": JOY1_PREV
+  "0017": JOY2_PREV
+  "0018": JOY1_PRESSED
+  "0019": JOY2_PRESSED
+  "001A": CAM_X
+  "001B": CAM_SCREEN
+  "001C": CAM_STATE
+  "001E": CAM_Y
+  "001F": NMI_DONE          # * set to 1 by the NMI, main code waits on it
+  "0020": MM_SCREEN
+  "0021": MM_X_SUB
+  "0022": MM_X
+  "0023": FRAME_COUNTER
+  "0024": MM_Y_SUB
+  "0025": MM_Y
+  "002C": MM_FLOOR_TYPE
+  "0031": STAGE
+  "0042": CUR_BANK          # * bank mapped at $8000, restored by the NMI
+  "0055": MM_IFRAMES
+  "005E": PPU_BUF_LEN       # * bytes queued at $0382 for ppu_upload_buffer
+  "005F": WEAPON
+  "0060": MM_SHOTS
+  "006A": MM_HP
+  "006B": [WEAPON_ENERGY, 7]  # Cut, Ice, Bomb, Fire, Elec, Guts, Magnet
+  "0072": [SCORE, 7]
+  "0094": MM_WALL_TYPE
+  "00A6": LIVES
+  "00AE": BONUS_BALLS
+  "00FE": PPUMASK_SHADOW    # *
+  "00FF": PPUCTRL_SHADOW    # *
+  "0200": [OAM_BUF, 256]
+  "0380": [PPU_BUF_ADDR, 2] # * hi, lo
+  "0382": [PPU_BUF_DATA, 64]  # *
+  "03D0": [BG_PALETTE, 16]
+  "0440": MM_BLINK
+  "06C1": BOSS_HP
+
+# Byte ranges forced to data in the listing: "bank:start-end" (inclusive).
+data: []

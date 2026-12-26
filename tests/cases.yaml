@@ -1,0 +1,19 @@
+# Regression cases for tools/regress.py.
+# Each case: replay file, frame count, optional pokes (ADDR=VAL forced every frame).
+# Golden logs (tests/golden/<name>.log) hold per-frame RAM hash, cycle count and
+# framebuffer hash; they contain no ROM data.
+# Known RAM: $31 = stage (0 Cut, 1 Ice, 2 Bomb, 3 Fire, 4 Elec, 5 Guts, 6-9 Wily 1-4),
+#            $6A = Mega Man HP (28 = full).
+cases:
+  - {name: cutman_start, replay: replays/cutman_start.txt, frames: 1700}
+  - {name: random_101, replay: replays/random_101.txt, frames: 12000}
+  - {name: random_102, replay: replays/random_102.txt, frames: 12000}
+  - {name: iceman_inv, replay: replays/random_101.txt, frames: 6000, pokes: ["31=1", "6A=1C"]}
+  - {name: bombman_inv, replay: replays/random_102.txt, frames: 6000, pokes: ["31=2", "6A=1C"]}
+  - {name: fireman_inv, replay: replays/random_101.txt, frames: 6000, pokes: ["31=3", "6A=1C"]}
+  - {name: elecman_inv, replay: replays/random_102.txt, frames: 6000, pokes: ["31=4", "6A=1C"]}
+  - {name: gutsman_inv, replay: replays/random_101.txt, frames: 6000, pokes: ["31=5", "6A=1C"]}
+  - {name: wily1_inv, replay: replays/random_102.txt, frames: 6000, pokes: ["31=6", "6A=1C"]}
+  - {name: wily2_inv, replay: replays/random_101.txt, frames: 6000, pokes: ["31=7", "6A=1C"]}
+  - {name: wily3_inv, replay: replays/random_102.txt, frames: 6000, pokes: ["31=8", "6A=1C"]}
+  - {name: wily4_inv, replay: replays/random_101.txt, frames: 6000, pokes: ["31=9", "6A=1C"]}
