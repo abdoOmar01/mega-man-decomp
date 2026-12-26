@@ -25,7 +25,7 @@ You need [MSYS2](https://www.msys2.org/) with these packages, in its UCRT64 shel
 pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,SDL2,python,python-yaml}
 ```
 
-Put the ROM into this folder as `Mega Man (USA).nes`, or name it with `-DROM=path/to/rom.nes`. Only this version works,
+Put the ROM into this folder, under any name that ends in `.nes`. Only this version works,
 because every address in the code belongs to it: SHA-1 `2f88381557339a14c20428455f6991c1eb902c99`.
 
 ```sh
