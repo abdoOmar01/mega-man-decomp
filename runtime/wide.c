@@ -140,10 +140,11 @@ static int block_at(int screen, int bx, int by) {
 #define WATER 0x2F                  /* the wave, as an enemy */
 #define WATER_FROM 0x1C
 #define WATER_TO 0x2D
-static int water(void) {            /* steps done */
+#define WATER_ENTRY 16              /* the wave in the list of enemies */
+static int water(void) {            /* steps done, or -1: all as in the map */
     for (int i = FIRST_ENEMY; i < SLOTS; i++)
         if (ram[Y_OF + i] != FREE && ram[TYPE + i] == 0xFF && ram[ENEMY_TYPE + i] == WATER) return ram[0x640 + i];
-    return 0;
+    return ram[0x8C] <= WATER_ENTRY ? 0 : -1;
 }
 
 static int floor_div(int a, int b) { return a >= 0 ? a / b : -((b - 1 - a) / b); }
@@ -167,7 +168,7 @@ static void draw_map(uint8_t *out, int camera, int at, int y0, int y1, const int
                 int square = map.rom[b * 4 + (q >> 1) * 2 + half];
                 int tile = (square * 4 + (q & 1) * 2 + (r >> 3 & 1)) & 255;
                 int palette = map.rom[0x300 + b] >> (half * 4 + (q >> 1) * 2) & 3, by = r >> 5, screen = col >> 3;
-                if (ram[STAGE] == WATER_STAGE && screen >= WATER_FROM && screen <= WATER_TO && (by == 3 || by == 4) && (palette == 1 || palette == 2))
+                if (now.wet >= 0 && ram[STAGE] == WATER_STAGE && screen >= WATER_FROM && screen <= WATER_TO && (by == 3 || by == 4) && (palette == 1 || palette == 2))
                     palette = now.wet == 32 || (screen - WATER_FROM) * 16 + (col & 7) * 2 + (by == 3) < now.wet ? 2 : 1;
                 const uint8_t *t = chr_ram + ((f->line_ctrl[y] & 0x10) << 8 | tile << 4 | (r & 7));
                 for (int i = 0; i < 8; i++) {
@@ -442,7 +443,7 @@ static void log_sprites(int at) {
     }
     fprintf(wide_sprite_log, "%ld", frame_no);
     for (int i = 0; i < SLOTS; i++)
-        if (all[i]) fprintf(wide_sprite_log, " %d:%02X:%d/%d:%d,%d,%d", i, ram[TYPE + i] == 0xFF ? ram[ENEMY_TYPE + i] : 0x100 + ram[TYPE + i], all[i], nes[i], inside[i], left[i], top[i]);
+        if (all[i] || ram[Y_OF + i] != FREE) fprintf(wide_sprite_log, " %d:%02X:%d/%d:%d,%d,%d", i, ram[TYPE + i] == 0xFF ? ram[ENEMY_TYPE + i] : 0x100 + ram[TYPE + i], all[i], nes[i], inside[i], left[i], top[i]);
     fputc('\n', wide_sprite_log);
 }
 

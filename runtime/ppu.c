@@ -9,7 +9,7 @@ uint32_t framebuffer[NES_W * NES_H];
 int nmi_pending;
 
 uint8_t chr_ram[0x2000];
-static uint8_t vram[0x800];
+uint8_t vram[0x800];
 static uint8_t pal[32];
 static uint8_t oam[256];
 

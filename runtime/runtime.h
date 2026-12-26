@@ -35,6 +35,7 @@ extern uint64_t boost_from, boost_end;  /* extra CPU time, see sync(); 0 = none 
 /* time as the PPU and APU see it: they stand still while the CPU gets extra time */
 static inline uint64_t hardware_time(void) { return boost_end ? boost_from : cycles; }
 
+extern uint8_t vram[0x800];         /* ppu.c: the two name tables */
 extern uint8_t chr_ram[0x2000];    /* ppu.c: the graphics */
 
 /* uxrom.c */

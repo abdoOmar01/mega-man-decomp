@@ -479,26 +479,47 @@ void show_fatal(const char *fmt, va_list ap) {
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Mega Man", text, NULL);
 }
 
-/* ---- --room: every start of a stage leads to the beginning of this room ---- */
+/* ---- --room: every start of a stage leads to this room, and to the given one of its screens ---- */
 #define STAGE 0x31
-static int room_screen, room_entry;
+static int room_first, room_screen, room_entry;
 
 static void choose_room(void) {
     const uint8_t *bank = prg_rom + opt_stage % 6 * 0x4000, *list = prg_rom + 6 * 0x4000;
-    for (int i = 0; i < opt_room; i++) room_screen += (bank[0xC71 + i] & 31) + 1;
+    for (int i = 0; i < opt_room; i++) room_first += (bank[0xC71 + i] & 31) + 1;
+    room_screen += room_first;
     list += (list[0x2452 + opt_stage * 2] | list[0x2453 + opt_stage * 2] << 8) - 0x8000;
     while (list[room_entry * 4] < room_screen) room_entry++;
 }
 void hook_start_stage(void) { if (opt_stage >= 0) ram[STAGE] = opt_stage; }
 void hook_start_screen(void) { if (opt_stage >= 0) rA = room_screen; }
 void hook_start_entry(void) { if (opt_stage >= 0) rA = room_entry - 1; }
-void hook_start_room(void) { if (opt_stage >= 0) rA = opt_room; }
+void hook_start_room(void) {
+    if (opt_stage < 0) return;
+    rA = opt_room;
+    ram[0x27] = room_first;
+    ram[0xAB] = 0;                  /* no other place after a death */
+}
+/* what a walk through the screen before would have left in the name table */
+static void draw_before(int screen, int from, int to) {
+    const uint8_t *bank = prg_rom + opt_stage % 6 * 0x4000;
+    uint8_t *table = vram + (screen & 1) * 0x400;
+    int layout = bank[0xC00 + screen];
+    const uint8_t *blocks = bank + ((bank[0xC30 + layout * 2] | bank[0xC31 + layout * 2] << 8) & 0x3FFF);
+    for (int x = from; x < to; x++)
+        for (int y = 0; y < 30; y++) {
+            int b = blocks[(x >> 2) * 8 + (y >> 2)];
+            table[y * 32 + x] = bank[b * 4 + (x >> 1 & 1) * 2 + (y >> 1 & 1)] * 4 + (x & 1) * 2 + (y & 1);
+            table[0x3C0 + (y >> 2) * 8 + (x >> 2)] = bank[0x300 + b];
+        }
+}
+
 void hook_start_enemies(void) {     /* as if it was entered from the left */
     if (opt_stage < 0) return;
     rA = 0x41;
     const uint8_t *bank = prg_rom + opt_stage % 6 * 0x4000, *set = bank + 0xD80 + bank[0xD40 + room_screen];
     for (int i = 0; i < 5; i++) memcpy(chr_ram + 0x800 + i * 256, prg_rom + (set[i] & 3) * 0x4000 + (set[i] >> 2 << 8), 256);
     for (int i = 0; i < 6; i++) ram[0x3E9 + i + i / 3] = set[5 + i];    /* the colors of enemies */
+    if (room_screen > room_first) draw_before(room_screen - 1, 20, 32);
     ram[0x39] = ram[0x3B] = 3;
     ram[0x38] = ram[0x3A] = 0xE0;
     ram[0x34] = 0x18;
@@ -632,7 +653,7 @@ static void usage(void) {
             "  --load FILE         start from a save state\n"
             "  --width N           headless picture width in pixels, 256 (original) to 640\n"
             "  --sprite-log FILE   list the characters shown in each frame (tools/flash.py)\n"
-            "  --room STAGE:ROOM   begin each stage there: 0-9 and a number of tools/rooms.py\n"
+            "  --room STAGE:ROOM[:SCREEN]   begin each stage there: 0-9 and a number of tools/rooms.py\n"
             "  --pace-log FILE     when each frame was shown\n"
             "  --wide-check        compare the widescreen map renderer with the real picture\n"
             "  -v                  verbose\n"
@@ -686,7 +707,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--pace-log")) { NEED(1); if (!(pace_log = fopen(argv[++i], "w"))) usage(); }
         else if (!strcmp(a, "--room")) {
             NEED(1);
-            if (sscanf(argv[++i], "%d:%d", &opt_stage, &opt_room) != 2 || opt_stage < 0 || opt_stage > 9) usage();
+            if (sscanf(argv[++i], "%d:%d:%d", &opt_stage, &opt_room, &room_screen) < 2 || opt_stage < 0 || opt_stage > 9) usage();
             choose_room();
         }
         else if (!strcmp(a, "--wide-check")) opt_wide_check++;        /* twice: report every frame */

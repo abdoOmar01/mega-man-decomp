@@ -21,8 +21,8 @@ from rom import Rom  # noqa: E402
 
 STAGES = "Cut Man", "Ice Man", "Bomb Man", "Fire Man", "Elec Man", "Guts Man", "Wily 1", "Wily 2", "Wily 3", "Wily 4"
 SCREENS = 0x30                  # at most, per bank
-HIDDEN = 0x30                   # sentinel
-BLOCKS = 256
+KINDS = 0xCD46                  # b6-7 of a square, stage * 4 + these -> what it is
+AIR, LADDER = 0, 2
 START = 0xC2EB                  # stage -> first screen
 
 
@@ -61,6 +61,20 @@ def rooms_of(rom, stage):
 
 def all_rooms(rom):
     return [r for s in range(10) for r in rooms_of(rom, s)]
+
+
+def squares(rom, stage, screen):
+    """-> 15 rows of 16 kinds: 0 air, 2 ladder, 3 deadly, others solid"""
+    bank, blocks = stage % 6, layout(rom, stage % 6, screen)
+    return [[rom.byte(7, KINDS + stage * 4 + (rom.byte(bank, 0x8000 + blocks[y // 2][x // 2] * 4 + x % 2 * 2 + y % 2) >> 6)) for x in range(16)]
+            for y in range(15)]
+
+
+def standing(rom, stage, screen):
+    """places for Mega Man: x, y"""
+    s = squares(rom, stage, screen)
+    return [(x * 16 + 8, y * 16 - 12) for y in range(3, 14) for x in range(1, 15)
+            if s[y][x] not in (AIR, 3) and s[y - 1][x] == s[y - 2][x] == AIR]
 
 
 if __name__ == "__main__":
