@@ -490,7 +490,13 @@ static void choose_room(void) {
     list += (list[0x2452 + opt_stage * 2] | list[0x2453 + opt_stage * 2] << 8) - 0x8000;
     while (list[room_entry * 4] < room_screen) room_entry++;
 }
-void hook_start_stage(void) { if (opt_stage >= 0) ram[STAGE] = opt_stage; }
+/* --stage: this stage begins just as in the game: at its beginning, or at one of the two places where it goes on after a death */
+static int real_stage = -1, real_place;
+void hook_start_stage(void) {
+    if (opt_stage >= 0) ram[STAGE] = opt_stage;
+    if (real_stage >= 0) ram[STAGE] = real_stage;
+}
+void hook_start_place(void) { if (real_stage >= 0) ram[0xAB] = real_place * 12; }
 void hook_start_screen(void) { if (opt_stage >= 0) rA = room_screen; }
 void hook_start_entry(void) { if (opt_stage >= 0) rA = room_entry - 1; }
 void hook_start_room(void) {
@@ -656,6 +662,7 @@ static void usage(void) {
             "  --width N           headless picture width in pixels, 256 (original) to 640\n"
             "  --sprite-log FILE   list the characters shown in each frame (tools/flash.py)\n"
             "  --room STAGE:ROOM[:SCREEN]   begin each stage there: 0-9 and a number of tools/rooms.py\n"
+            "  --stage STAGE[:PLACE]  begin each stage there as the game does; place 1 or 2: where it goes on after a death\n"
             "  --pace-log FILE     when each frame was shown\n"
             "  --wide-check        compare the widescreen map renderer with the real picture\n"
             "  -v                  verbose\n"
@@ -711,6 +718,10 @@ int main(int argc, char **argv) {
             NEED(1);
             if (sscanf(argv[++i], "%d:%d:%d", &opt_stage, &opt_room, &room_screen) < 2 || opt_stage < 0 || opt_stage > 9) usage();
             choose_room();
+        }
+        else if (!strcmp(a, "--stage")) {
+            NEED(1);
+            if (sscanf(argv[++i], "%d:%d", &real_stage, &real_place) < 1 || real_stage < 0 || real_stage > 9 || real_place < 0 || real_place > 2) usage();
         }
         else if (!strcmp(a, "--wide-check")) opt_wide_check++;        /* twice: report every frame */
         else if (!strcmp(a, "--shot")) { NEED(2); opt_shot_frame = atol(argv[++i]); opt_shot_file = argv[++i]; }

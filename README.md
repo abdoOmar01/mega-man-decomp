@@ -75,10 +75,11 @@ python tools/regress.py --verify     # ...every call of a C function against the
 python tools/explore.py --diff       # random play from all 209 screens, against the interpreter
 python tools/explore.py --wide 426   # ...in widescreen: crashes, late frames, differences from the NES picture
 python tools/flicker.py              # does an object vanish for a moment?
-python tools/appear.py               # does an enemy appear in the middle of the picture?
+python tools/appear.py               # does an enemy appear in the middle of the picture? Also at the real beginning of each stage
 ```
 
-`megaman.exe --room STAGE:ROOM` starts in any room (`tools/rooms.py` lists them), and `--wide-check` compares the middle
+`megaman.exe --room STAGE:ROOM` starts in any room (`tools/rooms.py` lists them), as if you came in from the left.
+`--stage STAGE[:PLACE]` starts a stage exactly as the game does, or (place 1 and 2) as after a death. `--wide-check` compares the middle
 of the wide picture with the original one.
 
 ## State
@@ -86,7 +87,7 @@ of the wide picture with the original one.
 | Part | State |
 |---|---|
 | Playable game | done, with the ending |
-| 60 FPS, no flicker | done; no late frame and no lost object in random play from all screens |
+| 60 FPS, no flicker | done; one late frame in 600,000 and no lost object in random play from all screens |
 | Rooms, enemies and bosses in widescreen | done, up to 640 pixels (8:3) |
 | Scenery beside narrow rooms | done, chosen by a program and looked over once |
 | Readable C, editable maps and graphics | not planned yet |
@@ -94,6 +95,9 @@ of the wide picture with the original one.
 What differs from the NES in widescreen:
 
 - Enemies wake up earlier, because more of the room is visible, and shots fly to the edge of the wide picture.
+- When a stage begins, all enemies in the picture are there before Mega Man arrives. Those that fly in from the side start
+  behind the edge.
+- In rooms you enter from above or below, the enemies come when the picture stands still, as on the NES.
 - With very wide pictures there can be more than 16 enemies; the last ones then come a little later.
 - In the last fight the grid beside the room takes on the colors of Wily's machine.
 

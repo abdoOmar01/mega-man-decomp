@@ -30,7 +30,7 @@ def play(spot, seed, frames, folder):
         frame, *objects = line.split()
         n += 1
         for o in objects:
-            slot, kind, counts, place, wanted = o.split(":")
+            slot, kind, counts, place, wanted, _ = o.split(":")
             a, b = map(int, counts.split("/"))
             for which, drawn, gaps in (("ours", a, ours), ("nes", b < a, nes)):
                 if which == "nes":

@@ -284,8 +284,13 @@ static void set_edge(int x) { ram[4] = x; ram[5] = x >> 8; }
 static void branch_less(int less) { fC = !less; fZ = 0; }
 
 static int refused;                 /* no room for the last one: it stays the next */
-void hook_enemies_right(void) { refused = 0; }
-void hook_enemies_left(void) { refused = 0; }
+static int cleared, rooms_entered;  /* for tools/appear.py: a room is entered when its first enemies are made */
+static void look_for_enemies(void) {
+    refused = 0;
+    if (!suspended && cleared) { cleared = 0; rooms_entered++; }
+}
+void hook_enemies_right(void) { look_for_enemies(); }
+void hook_enemies_left(void) { look_for_enemies(); }
 void hook_right_edge(void) {
     if (!widened()) return;
     int water = ram[STAGE] == WATER_STAGE && rd(rd16zp(6) + rY + 3) == WATER;    /* begins when it always did */
@@ -299,20 +304,42 @@ void hook_no_slot(void) { if (widened() && fC) { refused = 1; wide_refused++; } 
 void hook_right_next(void) { if (widened() && refused) ram[0x8C]--; }
 void hook_left_next(void) { if (widened() && refused) ram[0x8B]++; }
 
+/* When a stage begins the game looks for enemies only to the left of the camera's right edge, and for those
+ * further on when it first moves. But they can be seen at once. So all are made before Mega Man arrives. */
+#define MAKE_ENEMIES 0xD896
+#define DIRECTION 0x8D              /* b0 = the camera moved, others: to the right */
+void hook_stage_begins(void) {
+    if (!widened()) return;
+    uint8_t a = rA, x = rX, y = rY, p = get_p(0);
+    c_depth++;                      /* (no save state in between) */
+    ram[DIRECTION] = 0x41;
+    call_6502(MAKE_ENEMIES);
+    ram[DIRECTION] = 1;
+    call_6502(MAKE_ENEMIES);
+    c_depth--;
+    rA = a, rX = x, rY = y;
+    set_p(p);
+}
+
+/* Where those begin that fly in from the side. The NES shows half of them at once; here they are still outside
+ * the picture. If the room ends sooner, then in its wall. */
+static int side_left(view_t v) { return most(v.left - 8, v.first); }
+static int side_right(view_t v) { return least(v.right + 8, v.end - 1); }
+
 /* one of a row of flying enemies, placed in the picture: $00 and $05 */
 void hook_flying_begins(void) {
     if (!widened()) return;
     view_t v = view();
     int x = ram[5] << 8 | ram[0], from = x - camera_now();
-    if (from <= 0x10) x = most(v.left, v.first) + from;
-    else if (from >= 0xE0) x = least(v.right, v.end) - (SCREEN - from);
+    if (from <= 0x10) x = side_left(v);
+    else if (from >= 0xE0) x = side_right(v);
     ram[0] = x;
     ram[5] = x >> 8;
 }
 void hook_from_right_edge(void) {
     if (!widened()) return;
     view_t v = view();
-    int x = least(v.right, v.end) - 8;
+    int x = side_right(v);
     ram[X_OF + rX] = x;
     ram[SCREEN_OF + rX] = x >> 8;
 }
@@ -364,13 +391,20 @@ void hook_new_graphics(void) {
     memcpy(chr_ram + (FIXED_PTR[0x6B0 + ram[1]] << 8), prg_rom + (from & 3) * 0x4000 + (from >> 2 << 8), 256);
     ram[0x92] = 0;
 }
+static uint32_t of_stage;            /* objects that are enemies of the stage, not made by another one */
+void hook_enemy_made(void) { if (!suspended) of_stage |= 1u << (rX & 31); }
 void hook_new_object(void) {
+    if (!suspended) of_stage &= ~(1u << (rX & 31));
     if (suspended || rX < FIRST_ENEMY || rX >= SLOTS) return;
     int from = ram[OBJECT] - FIRST_ENEMY, to = rX - FIRST_ENEMY;    /* a shot looks like the one that fires it */
     has_own[to] = from >= 0 && from < SLOTS - FIRST_ENEMY && from != to && has_own[from];
     if (has_own[to]) memcpy(own_chr[to], own_chr[from], sizeof own_chr[to]);
 }
-void hook_room_cleared(void) { if (!suspended) memset(has_own, 0, sizeof has_own); }
+void hook_room_cleared(void) {
+    if (suspended) return;
+    memset(has_own, 0, sizeof has_own);
+    cleared = 1;
+}
 
 /* An object is about to be drawn: its frame is at $00, the places of the parts at $02. */
 void hook_object_drawn(void) {
@@ -467,8 +501,8 @@ static void draw_sprites(const uint8_t *bg, int at, uint32_t (*colors)[32]) {
             if (shown.s[i].object == slot) draw_sprite(&shown.s[i], bg, taken, at, colors);
 }
 
-/* --sprite-log: frame, then for each object slot:type:sprites drawn/sprites the NES would show:
- * how far it is inside the picture,x,y */
+/* --sprite-log: frame/rooms entered so far, then for each object slot:type:sprites drawn/sprites the NES would show:
+ * how far it is inside the picture,x,y:does the game mean to show it:is it an enemy of the stage (or a shot, an item...) */
 static void log_sprites(int at) {
     int inside[SLOTS + 1], left[SLOTS + 1], top[SLOTS + 1], all[SLOTS + 1] = {0}, nes[SLOTS + 1] = {0}, line[NES_H + 32] = {0};
     for (int i = 0; i <= SLOTS; i++) inside[i] = -999, left[i] = top[i] = 9999;
@@ -485,9 +519,11 @@ static void log_sprites(int at) {
         for (int r = s->y < 0 ? -s->y : 0; r < 8 && s->y + r < NES_H; r++) hidden += line[s->y + r]++ >= 8;
         nes[i] += !hidden;
     }
-    fprintf(wide_sprite_log, "%ld", frame_no);
-    for (int i = 0; i < SLOTS; i++)
-        if (all[i] || ram[Y_OF + i] != FREE) fprintf(wide_sprite_log, " %d:%02X:%d/%d:%d,%d,%d:%d", i, ram[TYPE + i] == 0xFF ? ram[ENEMY_TYPE + i] : 0x100 + ram[TYPE + i], all[i], nes[i], inside[i], left[i], top[i], shown.wanted >> i & 1);
+    fprintf(wide_sprite_log, "%ld/%d", frame_no, rooms_entered);
+    for (int i = 0; i < SLOTS; i++) {
+        if (ram[Y_OF + i] == FREE) of_stage &= ~(1u << i);
+        if (all[i] || ram[Y_OF + i] != FREE) fprintf(wide_sprite_log, " %d:%02X:%d/%d:%d,%d,%d:%d:%d", i, ram[TYPE + i] == 0xFF ? ram[ENEMY_TYPE + i] : 0x100 + ram[TYPE + i], all[i], nes[i], inside[i], left[i], top[i], shown.wanted >> i & 1, of_stage >> i & 1);
+    }
     fputc('\n', wide_sprite_log);
 }
 

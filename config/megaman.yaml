@@ -86,6 +86,7 @@ data: []
 # in the recompiled code and in the interpreter.
 hooks:
   "5:906A": hook_start_stage           # --room: a stage begins
+  "5:9082": hook_start_place           # --stage: ...from where it goes on after a death
   "5:908B": hook_start_screen          # ...A = its first screen
   "5:90AD": hook_start_entry           # ...the last entry of the list of enemies before that
   "5:90B7": hook_start_room            # ...its first room
@@ -101,6 +102,7 @@ hooks:
   "5:913B": hook_ready                 # READY is shown
   "5:9146": hook_go
   # enemies up to the edges of the wide picture
+  "5:9152": hook_stage_begins          # all that can be seen when a stage begins
   "7:D8CC": hook_enemies_right         # new ones when the picture moves to the right
   "7:D8D3": hook_right_edge
   "7:D8E5": hook_enemy_begins
@@ -116,6 +118,7 @@ hooks:
   "7:DB49": hook_flying_begins
   "5:ADF4": hook_from_right_edge
   "7:C584": hook_new_object
+  "7:D9E0": hook_enemy_made
   "5:A105": hook_room_cleared
   "5:9951": hook_still_seen            # who is removed
   "5:BE81": hook_still_seen
